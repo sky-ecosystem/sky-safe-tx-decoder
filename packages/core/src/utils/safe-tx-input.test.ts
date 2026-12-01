@@ -106,13 +106,10 @@ describe('parseSafeTxJson', () => {
     });
   });
 
-  it('rejects the nonce 24 paste with its nonce line removed', () => {
+  it('leaves the nonce empty for the nonce 24 paste with its nonce line removed', () => {
     const text = NONCE_24_JSON_TAB.replace('  "nonce": 24,\n', '');
     expect(text).not.toContain('nonce');
-    expect(parseSafeTxJson(text)).toEqual({
-      ok: false,
-      errors: [{ field: 'nonce', message: 'Missing key "nonce". Copy the whole transaction from the JSON tab.' }],
-    });
+    expect(parseSafeTxJson(text)).toEqual({ ok: false, errors: [{ field: 'nonce', message: 'nonce is required.' }] });
   });
 
   it('accepts numbers as JSON numbers or as decimal strings, with the same result', () => {
@@ -154,12 +151,14 @@ describe('parseSafeTxJson', () => {
     });
   });
 
-  it('rejects a paste without a nonce, and does not fill one', () => {
+  it('reads a paste without a nonce with an empty nonce, and does not fill one', () => {
     const copy = JSON.parse(SAFE_JSON_TAB) as Record<string, unknown>;
     delete copy.nonce;
+    const read = readSafeTxJson(JSON.stringify(copy));
+    expect(read.ok && read.values.nonce).toBe('');
     expect(parseSafeTxJson(JSON.stringify(copy))).toEqual({
       ok: false,
-      errors: [{ field: 'nonce', message: 'Missing key "nonce". Copy the whole transaction from the JSON tab.' }],
+      errors: [{ field: 'nonce', message: 'nonce is required.' }],
     });
   });
 
@@ -221,19 +220,61 @@ describe('readSafeTxJson rejections', () => {
     }
   });
 
-  it('rejects an unknown key and names it', () => {
-    expect(readSafeTxJson(JSON.stringify({ ...base, safeTxHash: '0x00' }))).toEqual({
+  it('ignores keys that are not fields, and lists them in input order', () => {
+    const text = JSON.stringify({ zeta: 1, ...base, safeTxHash: '0x00', alpha: { to: 'x' } });
+    const read = readSafeTxJson(text);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.ignoredKeys).toEqual(['zeta', 'safeTxHash', 'alpha']);
+    const plain = readSafeTxJson(SAFE_JSON_TAB);
+    expect(plain.ok && read.values).toEqual(plain.ok && plain.values);
+  });
+
+  it('checks the fields of a paste with extra keys as before', () => {
+    const extra = { note: 'x', safeTxHash: '0x00' };
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ to: '0xA79C6968...D498fEC' }, 'to'],
+      [{ to: '0xa79C6968E3c75aE4eF388370d1f142720D498fEC' }, 'to'],
+      [{ value: '-1' }, 'value'],
+      [{ operation: 2 }, 'operation'],
+      [{ data: '0x123' }, 'data'],
+    ];
+    for (const [change, field] of cases) {
+      const withExtra = parseSafeTxJson(JSON.stringify({ ...base, ...extra, ...change }));
+      const without = parseSafeTxJson(JSON.stringify({ ...base, ...change }));
+      expect(withExtra.ok).toBe(false);
+      expect(withExtra).toEqual(without);
+      expect(!withExtra.ok && withExtra.errors[0]!.field).toBe(field);
+    }
+  });
+
+  it('lists no ignored key for a paste of the JSON tab', () => {
+    const read = readSafeTxJson(SAFE_JSON_TAB);
+    expect(read.ok && read.ignoredKeys).toEqual([]);
+  });
+
+  it('ignores __proto__ like any other key, without reading it', () => {
+    const text = SAFE_JSON_TAB.replace('{', '{ "__proto__": { "to": "0x0000000000000000000000000000000000000001" },');
+    const read = readSafeTxJson(text);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.ignoredKeys).toEqual(['__proto__']);
+    expect(read.values.to).toBe('0xA79C6968E3c75aE4eF388370d1f142720D498fEC');
+  });
+
+  it('treats a misspelled field as missing, and does not default it', () => {
+    const copy = { ...base } as Record<string, unknown>;
+    copy.opertion = copy.operation;
+    delete copy.operation;
+    expect(readSafeTxJson(JSON.stringify(copy))).toEqual({
       ok: false,
-      error: { field: null, message: 'Unknown key "safeTxHash". Copy the transaction from the JSON tab.' },
+      error: { field: 'operation', message: 'Missing key "operation". Copy the whole transaction from the JSON tab.' },
     });
   });
 
-  it('rejects __proto__ as an unknown key', () => {
-    const text = SAFE_JSON_TAB.replace('{', '{ "__proto__": {},');
-    expect(readSafeTxJson(text)).toEqual({
-      ok: false,
-      error: { field: null, message: 'Unknown key "__proto__". Copy the transaction from the JSON tab.' },
-    });
+  it('still rejects a repeated key that is not a field', () => {
+    const text = SAFE_JSON_TAB.replace('{', '{ "note": 1, "note": 2,');
+    expect(readSafeTxJson(text)).toEqual({ ok: false, error: { field: null, message: 'Duplicate key "note".' } });
   });
 
   it('rejects a repeated key, which JSON.parse would drop silently', () => {
@@ -248,8 +289,8 @@ describe('readSafeTxJson rejections', () => {
     expect(readSafeTxJson(text)).toEqual({ ok: false, error: { field: 'data', message: 'data must be a string.' } });
   });
 
-  it('rejects a paste that omits any one key, and names it', () => {
-    for (const key of SAFE_TX_FIELDS) {
+  it('rejects a paste that omits any one required key, and names it', () => {
+    for (const key of SAFE_TX_FIELDS.filter(field => field !== 'nonce')) {
       const copy = { ...base };
       delete copy[key];
       expect(readSafeTxJson(JSON.stringify(copy))).toEqual({
