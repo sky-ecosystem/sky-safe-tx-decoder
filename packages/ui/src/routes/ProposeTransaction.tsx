@@ -234,17 +234,17 @@ export default function ProposeTransaction() {
           }
         }
         if (cancelled) return;
-        setAnalyzed(
-          analyzeTransaction({
-            network,
-            chainId,
-            safeAddress: address,
-            version: safeState.version,
-            transaction: fieldsForAnalysis,
-            dataDecoded,
-            apiDecoderFailed,
-          })
-        );
+        const result = await analyzeTransaction({
+          network,
+          chainId,
+          safeAddress: address,
+          version: safeState.version,
+          transaction: fieldsForAnalysis,
+          dataDecoded,
+          apiDecoderFailed,
+        });
+        if (cancelled) return;
+        setAnalyzed(result);
       } catch (err) {
         if (!cancelled) setAnalysisError(err instanceof Error ? err.message : String(err));
       } finally {
