@@ -30,6 +30,12 @@ import {
   isMultiSend,
   verifyDecodedData,
   isApiFallbackSentinel,
+  createCallTreeDecoders,
+  resolveHopeInBatch,
+  decodeBuiltIn,
+  treeFindings,
+  findEmbeddedSafeTransactions,
+  resolveTypedSignatures,
 } from '@shield3/sky-safe-core';
 import { isCallFullyDecoded } from '@shield3/sky-safe-core';
 import type {
@@ -48,6 +54,9 @@ import {
   printHashVerification,
   printNestedSafeHashes,
   printSecurityWarnings,
+  printReviewSummary,
+  setDetails,
+  setReviewSafe,
 } from '../formatters/output.js';
 
 // Register custom decoders
@@ -58,6 +67,9 @@ decoderRegistry.register(new PASConfiguratorDecoder());
 // One per PAU AdministeredAgent. The CLI makes no network calls, so the PAU
 // decoder here always reports its dispatch table as frozen and unverified.
 for (const decoder of createPauAgentDecoders()) decoderRegistry.register(decoder);
+// Morpho Bundler3, 1inch AggregationRouterV6 and the UsdsPsmWrapper. Bundler3
+// decodes every level of a bundle. See packages/core/src/decoders/MORPHO-1INCH.md.
+for (const decoder of createCallTreeDecoders()) decoderRegistry.register(decoder);
 
 interface VerifyOptions {
   address?: string;
@@ -68,6 +80,8 @@ interface VerifyOptions {
   nestedSafeAddress?: string;
   nestedSafeNonce?: number;
   nestedSafeVersion?: string;
+  /** Print raw parameters and raw calldata for every decoded call. */
+  details?: boolean;
 }
 
 export function createVerifyCommand(): Command {
@@ -85,6 +99,7 @@ export function createVerifyCommand(): Command {
     )
     .option('--nested-safe-nonce <nonce>', 'Nonce of the nested Safe’s approveHash transaction', parseNonce)
     .option('--nested-safe-version <version>', 'Safe contract version of the nested Safe')
+    .option('--details', 'Also print raw parameters and raw calldata for every decoded call')
     .action(async (options: VerifyOptions) => {
       try {
         // Validate the nested-Safe flags up front, before any network call, so a
@@ -144,6 +159,9 @@ export function createVerifyCommand(): Command {
 
         let tx: SafeApiMultisigTransaction;
         let version: string;
+        // A -f file may carry the threshold, for the confirmations line.
+        let fileThreshold: number | null = null;
+        setDetails(!!options.details);
 
         if (options.file) {
           // Local mode: read from file
@@ -154,6 +172,7 @@ export function createVerifyCommand(): Command {
 
             tx = jsonData.transaction;
             version = jsonData.version || '1.3.0'; // Default to 1.3.0 if not specified
+            if (typeof jsonData.threshold === 'number') fileThreshold = jsonData.threshold;
 
             if (!tx) {
               throw new Error('Invalid JSON: missing "transaction" field');
@@ -239,12 +258,49 @@ export function createVerifyCommand(): Command {
           }
         }
 
+        // The Safe this transaction belongs to.
+        const txSafe = (options.file ? tx.safe : options.address!) as Address;
+
+        // Decode once, with the Safe as the sender, and recover any signed
+        // orders. Everything below reads these decodings.
+        let topDecoded: DecodedTransactionData | undefined;
+        let entryDecoded: Array<DecodedTransactionData | undefined> = [];
+        if (tx.data && tx.data !== '0x') {
+          if (isMultiSend(tx.data as Hex)) {
+            const entries = decodeMultiSend(tx.data as Hex) ?? [];
+            entryDecoded = entries.map((entry) =>
+              entry.data && entry.data !== '0x'
+                ? decodeBuiltIn(entry.to as Address, entry.data, options.network, { executor: txSafe, safe: txSafe })
+                : undefined
+            );
+            // A hope is high unless a later entry of this batch removes the permission.
+            resolveHopeInBatch(entries.map((entry, i) => ({ to: entry.to, node: entryDecoded[i]?.main })));
+          } else {
+            topDecoded = decodeBuiltIn(tx.to, tx.data as Hex, options.network, { executor: txSafe, safe: txSafe });
+          }
+        }
+        for (const decoded of [topDecoded, ...entryDecoded]) await resolveTypedSignatures(decoded, options.network);
+        const trees = topDecoded
+          ? [{ decoded: topDecoded }]
+          : entryDecoded.map((decoded, i) => ({ decoded, batch: i + 1 }));
+
+        // What a signer checks first: the embedded transaction's hash.
+        const embedded = findEmbeddedSafeTransactions({
+          trees,
+          chainId: client.getChainId(),
+          safeAddress: txSafe,
+          version,
+          nonce: tx.nonce,
+        });
+        setReviewSafe(txSafe);
+        printReviewSummary({ embedded });
+
         // Display transaction data
         console.log(chalk.bold('\n========================================'));
         console.log(chalk.bold('= Transaction Data and Decoded Info   ='));
         console.log(chalk.bold('========================================'));
 
-        printTransactionData(tx);
+        printTransactionData(tx, { threshold: fileThreshold });
 
         // Verify decoded data if available. Skip the Safe "fallback" sentinel
         // — it is the service's "could not decode", not a real decoding.
@@ -259,14 +315,29 @@ export function createVerifyCommand(): Command {
           !!tx.data &&
           tx.data !== '0x' &&
           !isMultiSend(tx.data as Hex) &&
-          decoderRegistry.decode(tx.to, tx.data as Hex, options.network) !== undefined;
+          topDecoded !== undefined;
 
-        printDecodedData(tx, apiDecodedVerification, { customDecoded: customDecodesTop });
+        // A MultiSend batch is decoded below from its raw bytes, entry by entry.
+        const multiSendBelow = !!tx.data && isMultiSend(tx.data as Hex) && decodeMultiSend(tx.data as Hex) !== null;
+        printDecodedData(tx, apiDecodedVerification, {
+          customDecoded: customDecodesTop,
+          builtInBelow: customDecodesTop ? 'Custom Decoder Analysis' : multiSendBelow ? 'MultiSend Batched Transactions' : undefined,
+          source: options.file ? 'file' : 'api',
+        });
 
         // Any call this run could not fully decode. The security checks below
         // never read decodings, so without this their all-clear would print
         // under a call nothing decoded.
         let undecoded = false;
+        // Decoded calls rated medium or high, anywhere in a tree. Each such
+        // rating comes with a warning printed above.
+        let treeHigh = 0;
+        let treeWarnings = 0;
+        const countWarnings = (decoded: DecodedTransactionData | null | undefined) => {
+          const findings = treeFindings(decoded);
+          treeHigh += findings.high.length;
+          treeWarnings += findings.medium.length;
+        };
         const notFullyDecoded = (
           data: string | null | undefined,
           custom: DecodedTransactionData | null | undefined,
@@ -334,7 +405,7 @@ export function createVerifyCommand(): Command {
                 // Try to decode with custom decoder
                 let customDecoded = null;
                 if (nestedTx.data && nestedTx.data !== '0x') {
-                  customDecoded = decoderRegistry.decode(nestedTx.to as Address, nestedTx.data, options.network);
+                  customDecoded = entryDecoded[i] ?? null;
                 }
 
                 // Get Safe API decoded data for this nested transaction. The
@@ -350,6 +421,7 @@ export function createVerifyCommand(): Command {
                 }
 
                 if (notFullyDecoded(nestedTx.data, customDecoded, apiDecoded, verification)) undecoded = true;
+                countWarnings(customDecoded);
 
                 // Print using the new formatter
                 printNestedTransactionData(
@@ -367,8 +439,9 @@ export function createVerifyCommand(): Command {
             }
           } else {
             // Try direct custom decoder
-            const customDecoded = decoderRegistry.decode(tx.to, tx.data, options.network);
+            const customDecoded = topDecoded;
             if (notFullyDecoded(tx.data, customDecoded, tx.dataDecoded, apiDecodedVerification)) undecoded = true;
+            countWarnings(customDecoded);
             if (customDecoded) {
               printCustomDecodedData(customDecoded);
             } else if (decoderRegistry.hasDecoder(tx.to, options.network)) {
@@ -396,7 +469,11 @@ export function createVerifyCommand(): Command {
         };
 
         const securityAnalysis = analyzeSecurity(txData);
-        printSecurityWarnings(securityAnalysis, { undecoded });
+        printSecurityWarnings(securityAnalysis, {
+          undecoded,
+          high: treeHigh,
+          warnings: treeWarnings,
+        });
 
         // Calculate Safe transaction hash
         console.log(chalk.bold('\n========================================'));
@@ -406,6 +483,22 @@ export function createVerifyCommand(): Command {
         try {
           const safeAddress = options.file ? tx.safe : options.address!;
           const hashResult = calculateSafeTxHash(client.getChainId(), safeAddress as Address, txData, version);
+
+          // A -f file may not carry a safeTxHash. Then there is nothing to
+          // compare with: print the computed hashes and say so.
+          if (!tx.safeTxHash) {
+            console.log(`\nSafe Version: ${version}`);
+            console.log(`Domain Hash: ${hashResult.domainHash}`);
+            console.log(`Message Hash: ${hashResult.messageHash}`);
+            console.log(`safeTxHash (Calculated): ${chalk.green(hashResult.safeTxHash)}`);
+            console.log(
+              chalk.yellow(
+                '  The file does not carry a safeTxHash to compare with. Compare the calculated safeTxHash with your hardware wallet.'
+              )
+            );
+            console.log();
+            return;
+          }
 
           // Verify the calculated hash matches the API hash
           const isValid = verifySafeTxHash(hashResult.safeTxHash, tx.safeTxHash as Hex);
