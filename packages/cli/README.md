@@ -43,6 +43,7 @@ sky-safe verify --file examples/gas-token-attack.json
 | `--nested-safe-address <address>` | Owner Safe that approves with `approveHash` | - |
 | `--nested-safe-nonce <nonce>` | Nonce of that Safe's `approveHash` transaction | - |
 | `--nested-safe-version <version>` | Safe contract version of that Safe | - |
+| `--details` | Also print raw parameters and calldata for every decoded call | - |
 
 ### Nested Safes
 
@@ -70,23 +71,24 @@ one the Safe API reported, the nested hashes are withheld.
 
 The tool displays:
 
-1. **Transaction data** - All parameters with known address labels
-2. **Decoded data** - Method and parameters with verification status
-3. **Custom decoder analysis** - Protocol-specific explanations (when available)
-4. **Security analysis** - Delegate call, gas token, and owner modification warnings
-5. **Hash verification** - Independently calculated EIP-712 hashes compared against the API
+1. **Embedded Safe transaction** - When the transaction contains one for the same Safe: its safeTxHash, to compare with the recorded safeTxHash of the Safe transaction at the nonce it executes at
+2. **Transaction data** - All parameters with known address labels
+3. **Decoded data** - Method and parameters with verification status
+4. **Custom decoder analysis** - Protocol-specific explanations (when available)
+5. **Security analysis** - Delegate call, gas token, and owner modification warnings
+6. **Hash verification** - Independently calculated EIP-712 hashes compared against the API
 
 ```
 Computed Hashes
 
-Domain Hash:    0xabcd...
-Message Hash:   0x1234...
-safeTxHash:     0x5678...
+Domain Hash:    <the full 32-byte domain hash>
+Message Hash:   <the full 32-byte message hash>
+safeTxHash:     <the full 32-byte safeTxHash>
 
-safeTxHash (API): 0x5678...
+safeTxHash (API): <the full 32-byte safeTxHash>
 
 HASH VERIFIED: Calculated hash matches API hash
-  This is the hash you should see on your hardware wallet.
+  Compare the safeTxHash with your hardware wallet, for example a Ledger. If the hashes differ, do not sign.
 ```
 
 ## Development

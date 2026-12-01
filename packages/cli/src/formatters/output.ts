@@ -12,9 +12,11 @@ import type {
   SafeApiDataDecoded,
   DecodeVerificationStatus,
   NestedSafeHashResult,
+  EmbeddedSafeTransactionReview,
 } from '@shield3/sky-safe-core';
 import { findForwardedCalls, getAddressTag, isApiFallbackSentinel } from '@shield3/sky-safe-core';
 import type { Address } from 'viem';
+import { getAddress } from 'viem';
 
 /**
  * Badge for a verification outcome.
@@ -40,7 +42,7 @@ function printForwardedCalls(parameters: SafeApiDataDecoded['parameters'], inden
   for (const call of findForwardedCalls(parameters)) {
     console.log(
       chalk.yellow(
-        `\n${indent}⚠️  Not decoded: the call in ${call.path}. This decoding covers the outer call only. ` +
+        `\n${indent}⚠️  Not decoded: the call forwarded in the argument ${call.path}. This decoding covers the outer call only. ` +
           `Verify the forwarded calldata independently before signing.`
       )
     );
@@ -67,7 +69,13 @@ export function printField(label: string, value: string | number): void {
 /**
  * Print transaction data from Safe API
  */
-export function printTransactionData(tx: SafeApiMultisigTransaction): void {
+export function printTransactionData(
+  tx: SafeApiMultisigTransaction,
+  options: {
+    /** The Safe's threshold, when the record does not carry confirmationsRequired. */
+    threshold?: number | null;
+  } = {}
+): void {
   printHeader('Transaction Data');
   printField('Safe address', tx.safe);
 
@@ -102,10 +110,13 @@ export function printTransactionData(tx: SafeApiMultisigTransaction): void {
 
   // Confirmations. The threshold is the Safe's current one, which can differ
   // from the threshold at execution, so an executed transaction shows its
-  // count alone.
+  // count alone. A file may omit confirmationsRequired. It falls back to the
+  // file's threshold, and prints the count alone when neither is known.
+  const required = typeof tx.confirmationsRequired === 'number' ? tx.confirmationsRequired : options.threshold;
+  const confirmed = Array.isArray(tx.confirmations) ? tx.confirmations.length : 0;
   printField(
     'Confirmations',
-    tx.isExecuted ? String(tx.confirmations.length) : `${tx.confirmations.length}/${tx.confirmationsRequired}`
+    !tx.isExecuted && typeof required === 'number' ? `${confirmed}/${required}` : String(confirmed)
   );
 }
 
@@ -120,6 +131,10 @@ export function printDecodedData(
   options: {
     /** A custom decoder decoded this call, including anything it forwards. */
     customDecoded?: boolean;
+    /** The section below that decodes this call with a built-in decoder, if any. */
+    builtInBelow?: string;
+    /** Where the transaction came from: a -f file or the Safe Transaction Service. */
+    source?: 'file' | 'api';
   } = {}
 ): void {
   // The Safe "fallback" sentinel means the service could not decode the call —
@@ -152,18 +167,28 @@ export function printDecodedData(
         )
       );
     } else {
-      // The Safe API returned no decoded data, which means it has no ABI
-      // cached for the target contract. Say that plainly and show the selector
-      // — this tool does not guess a signature from four bytes.
+      // No Safe API decoding. When a built-in decoder decodes the call below,
+      // point there. Otherwise say plainly that nothing decodes it and show
+      // the selector. This tool does not guess a signature from four bytes.
+      const missing =
+        options.source === 'file'
+          ? 'The file does not carry a Safe API decoding.'
+          : 'The Safe Decoder Service has no ABI for this contract.';
       printHeader('Decoded Data');
-      printField('Method', 'Not decoded');
-      printField('Function selector', tx.data.slice(0, 10));
-      console.log(
-        chalk.dim(
-          '  No ABI for this contract in the Safe Decoder Service.\n' +
-            '  Verify the raw calldata above independently before signing.'
-        )
-      );
+      if (options.builtInBelow) {
+        printField('Method', `decoded by this tool's built-in decoder (see ${options.builtInBelow} below)`);
+        printField('Function selector', tx.data.slice(0, 10));
+        console.log(chalk.dim(`  ${missing}`));
+      } else {
+        printField('Method', 'Not decoded');
+        printField('Function selector', tx.data.slice(0, 10));
+        console.log(
+          chalk.dim(
+            `  ${missing} No built-in decoder covers this call.\n` +
+              '  Verify the raw calldata above independently before signing.'
+          )
+        );
+      }
     }
     return;
   }
@@ -215,19 +240,32 @@ export function printNestedTransactionData(
   console.log(chalk.dim('─'.repeat(50)));
 
   // Print nested transaction details
-  console.log(`${chalk.dim('To')}: ${chalk.green(to)}`);
+  let shown = to;
+  try {
+    shown = getAddress(to);
+  } catch {
+    shown = to;
+  }
+  console.log(`${chalk.dim('To')}: ${chalk.green(shown)}`);
   const tag = getAddressTag(to as Address);
   if (tag) {
     console.log(`    ${chalk.blue(`[${tag.label}]`)} ${chalk.dim(tag.description)}`);
   }
 
-  console.log(`${chalk.dim('Value')}: ${chalk.green(value)} wei`);
-  console.log(
-    `${chalk.dim('Operation')}: ${chalk.green(operation === 0 ? 'Call' : operation === 1 ? 'DelegateCall' : 'Unknown')}`
-  );
+  // Under a plain-words card, a value of 0 and a plain call carry nothing to
+  // act on. --details prints both.
+  const plain = customDecoded?.main.title !== undefined;
+  if (!plain || value !== '0' || showDetails) console.log(`${chalk.dim('Value')}: ${chalk.green(value)} wei`);
+  if (!plain || operation !== 0 || showDetails) {
+    console.log(
+      `${chalk.dim('Operation')}: ${chalk.green(operation === 0 ? 'Call' : operation === 1 ? 'DelegateCall' : 'Unknown')}`
+    );
+  }
 
   // Print custom decoded data if available
-  if (customDecoded) {
+  if (customDecoded && plain) {
+    printTreeNode({ ...customDecoded.main, children: customDecoded.nested, location: customDecoded.main.location ?? `Call ${index + 1}` }, 0);
+  } else if (customDecoded) {
     console.log(chalk.dim('\nCustom Decoder Analysis:'));
     printCustomDecodedData(customDecoded);
   }
@@ -277,15 +315,24 @@ export function printNestedTransactionData(
 export function printCustomDecodedData(decoded: DecodedTransactionData): void {
   printHeader('Custom Decoder Analysis');
 
+  // A call-tree decoding: the call and every call it makes, in plain words.
+  if (decoded.main.title) {
+    printTreeNode({ ...decoded.main, children: decoded.nested }, 0);
+    return;
+  }
+
   if (decoded.isMulticall) {
     // Print multicall header
     printDecodedFunction(decoded.main, 0);
 
-    // Print nested calls
+    // Print nested calls. A call tree (calls with a path label) prints every
+    // level, each call under the call that makes it.
     if (decoded.nested && decoded.nested.length > 0) {
       console.log(chalk.dim('\nNested calls:'));
       for (let i = 0; i < decoded.nested.length; i++) {
-        printDecodedFunction(decoded.nested[i]!, i + 1);
+        const call = decoded.nested[i]!;
+        if (call.title !== undefined) printTreeNode(call, 1);
+        else printDecodedFunction(call, i + 1);
       }
     }
   } else {
@@ -346,6 +393,94 @@ function printDecodedFunction(func: DecodedFunction, index: number): void {
   }
 }
 
+/** Print raw parameters and raw calldata. Off by default. */
+let showDetails = false;
+
+export function setDetails(on: boolean): void {
+  showDetails = on;
+}
+
+/** The Safe under review, so its address prints as "[Your Safe]". */
+let reviewSafe: string | undefined;
+
+export function setReviewSafe(address: string | undefined): void {
+  reviewSafe = address;
+}
+
+/** The label this tool knows for an address value, or a note that it has none. */
+function addressLabel(value: string): string {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(value)) return '';
+  if (reviewSafe && value.toLowerCase() === reviewSafe.toLowerCase()) return ` ${chalk.blue('[Your Safe]')}`;
+  const tag = getAddressTag(value as Address);
+  return tag ? ` ${chalk.blue(`[${tag.label}]`)}` : chalk.dim(' (no label in the address book)');
+}
+
+/** A hash on its own labeled line, in full. */
+function printHashLine(label: string, value: string, pad = ''): void {
+  console.log(`${pad}${chalk.dim(`${label}:`)}`);
+  console.log(`${pad}  ${chalk.green(value)}`);
+}
+
+/**
+ * Print one call of a decoded call tree, then its children, indented by depth.
+ *
+ * By default: the card's short label, what the call does, its labeled rows,
+ * its hashes on their own lines and its warnings. With --details: also the
+ * signature, the detail rows, the envelope fields, the raw parameters and the
+ * raw calldata, all in full.
+ */
+function printTreeNode(func: DecodedFunction, depth: number): void {
+  const pad = '  '.repeat(depth);
+  console.log(`\n${pad}${chalk.bold.magenta(func.location ?? 'Safe transaction')}`);
+  console.log(`${pad}  ${chalk.bold(func.title ?? func.name)}`);
+  if (func.target) console.log(`${pad}  ${chalk.dim('Contract:')} ${chalk.cyan(func.target)}${addressLabel(func.target)}`);
+  for (const row of func.rows ?? []) console.log(`${pad}  ${chalk.dim(`${row.label}:`)} ${chalk.cyan(row.value)}${addressLabel(row.value)}`);
+  for (const hash of func.hashes ?? []) printHashLine(hash.label, hash.value, `${pad}  `);
+  for (const warning of func.warnings ?? []) {
+    const marked = warning.startsWith('⚠️') ? warning : `⚠️  ${warning}`;
+    console.log(`${pad}  ${func.riskLevel === 'high' ? chalk.red(marked) : chalk.yellow(marked)}`);
+  }
+  if (showDetails) {
+    console.log(`${pad}  ${chalk.dim('Details')}`);
+    console.log(`${pad}    ${chalk.dim('Function:')} ${func.signature}`);
+    for (const row of func.detailRows ?? []) {
+      console.log(`${pad}    ${chalk.dim(`${row.label}:`)} ${row.value}${addressLabel(row.value)}`);
+    }
+    for (const field of func.callFields ?? []) {
+      console.log(`${pad}    ${chalk.dim(`${field.name} (${field.type}):`)} ${String(field.value)}`);
+    }
+    // A plain-words card states the explanation in its title and rows.
+    if (func.title === undefined) for (const line of func.explanation.split('\n')) console.log(`${pad}    ${chalk.italic(line)}`);
+    for (const param of func.parameters) {
+      console.log(`${pad}    ${chalk.dim(param.name)} (${chalk.dim(param.type)}): ${String(param.value)}`);
+    }
+    if (func.rawCalldata) console.log(`${pad}    ${chalk.dim('Raw calldata:')} ${chalk.gray(func.rawCalldata)}`);
+  }
+  for (const child of func.children ?? []) printTreeNode(child, depth + 1);
+}
+
+/**
+ * Print what a signer checks first: each embedded Safe transaction's nonce and
+ * safeTxHash, with what to compare the hash with.
+ */
+export function printReviewSummary(input: { embedded: EmbeddedSafeTransactionReview[] }): void {
+  if (input.embedded.length === 0) return;
+  console.log(chalk.bold('\n========================================'));
+  console.log(chalk.bold('= Review Summary                       ='));
+  console.log(chalk.bold('========================================'));
+
+  for (const embedded of input.embedded) {
+    console.log(chalk.bold('\nEmbedded Safe transaction'));
+    console.log('  The Safe transaction under review contains an embedded Safe transaction.');
+    if (embedded.hashes) {
+      printHashLine('safeTxHash of the embedded Safe transaction', embedded.hashes.safeTxHash, '  ');
+      console.log(chalk.dim(`  Compare the hash with the recorded safeTxHash of the Safe transaction at nonce ${embedded.nonce}.`));
+    } else {
+      console.log(chalk.red('  The tool does not support this Safe version for hashing. Compute the hash another way before signing.'));
+    }
+  }
+}
+
 /**
  * Print network configuration
  */
@@ -398,8 +533,7 @@ export function printHashVerification(
   console.log();
   if (isValid) {
     console.log(chalk.bold.green('✓ HASH VERIFIED: Calculated hash matches API hash'));
-    console.log(chalk.dim('  This is the hash you should see on your hardware wallet (e.g., Ledger).'));
-    console.log(chalk.dim('  It is safe to sign this transaction if all parameters are correct.'));
+    console.log(chalk.dim('  Compare the safeTxHash with your hardware wallet, for example a Ledger. If the hashes differ, do not sign.'));
   } else {
     console.log(chalk.bold.red('✗ HASH MISMATCH: Calculated hash does NOT match API hash'));
     console.log(chalk.red('  DO NOT SIGN THIS TRANSACTION!'));
@@ -469,6 +603,13 @@ export function printSecurityWarnings(
   options: {
     /** Some call in this transaction is not decoded, decoded as high risk, or failed its re-encode check. */
     undecoded?: boolean;
+    /** High-risk problems: decoded calls with a high finding of their own. */
+    high?: number;
+    /**
+     * Medium warnings: decoded calls rated medium. Neutral "not verified"
+     * states do not count.
+     */
+    warnings?: number;
   } = {}
 ): void {
   // Overall risk header. The checks behind it read the transaction's structure
@@ -476,16 +617,7 @@ export function printSecurityWarnings(
   // its decoded calls, so their all-clear is not printed under a call that
   // nothing decoded.
   if (analysis.overallRisk === 'none') {
-    if (options.undecoded) {
-      console.log(
-        chalk.yellow(
-          '\n⚠️  Not every call in this transaction is decoded and verified (see above). The security checks ' +
-            'found nothing, and they do not read decoded calls.'
-        )
-      );
-    } else {
-      console.log(chalk.green('\n✓ No security risks detected'));
-    }
+    if (!printVerdict(options)) console.log(chalk.green('\n✓ No security risks detected'));
     return;
   }
 
@@ -567,4 +699,41 @@ export function printSecurityWarnings(
     console.log(chalk.bold.red('\n⚠️  This transaction requires CAREFUL REVIEW before signing!'));
     console.log(chalk.yellow('  Please verify all parameters and ensure you understand the implications.'));
   }
+  printVerdict(options);
+}
+
+/**
+ * The final line for decoded calls. Returns false when there
+ * is nothing to report, which is the only case the all-clear may print.
+ */
+function printVerdict(options: { undecoded?: boolean; high?: number; warnings?: number }): boolean {
+  const high = options.high ?? 0;
+  const warnings = options.warnings ?? 0;
+  if (high > 0) {
+    console.log(
+      chalk.bold.red(
+        `\n✗ High risk: ${high} problem${high === 1 ? '' : 's'} above. Do not sign until each problem is resolved.` +
+          (warnings > 0 ? ` Review the ${warnings} other warning${warnings === 1 ? '' : 's'} above.` : '')
+      )
+    );
+    return true;
+  }
+  if (warnings > 0) {
+    console.log(
+      chalk.yellow(
+        `\n⚠️  ${warnings} warning${warnings === 1 ? '' : 's'} above. Review each warning before signing.` +
+          (options.undecoded ? ' The tool does not decode or verify every entry in the Safe transaction.' : '')
+      )
+    );
+    return true;
+  }
+  if (options.undecoded) {
+    console.log(
+      chalk.yellow(
+        '\n⚠️  The tool does not decode or verify every entry in the Safe transaction. Verify those entries above before signing.'
+      )
+    );
+    return true;
+  }
+  return false;
 }

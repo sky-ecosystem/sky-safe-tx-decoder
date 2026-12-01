@@ -100,7 +100,7 @@ export default function TransactionAnalysis() {
         setLoadingMessage('Calculating transaction hash...');
 
         setAnalyzed(
-          analyzeTransaction({
+          await analyzeTransaction({
             network,
             chainId,
             safeAddress: address,

@@ -53,6 +53,72 @@ export interface DecodedFunction {
    */
   trailingCalldata?: Hex
 
+  /**
+   * The call's position in a decoded call tree, as numbers only, for example
+   * `1.2.3`: the first call, its second child, that child's third child. An
+   * internal identifier. A renderer never shows it.
+   */
+  path?: string
+
+  /**
+   * A short label for where the call sits in its parent, for example
+   * "Flash loan step 2" or "Embedded Safe transaction, call 4". A renderer
+   * shows it and shows the nesting by indentation.
+   */
+  location?: string
+
+  /**
+   * The fields of the envelope that carries this call, other than its target
+   * and calldata. For example a Bundler3 `Call` has `value`, `skipRevert` and
+   * `callbackHash`, and a MultiSend entry has `operation` and `value`.
+   */
+  callFields?: Array<{
+    name: string
+    type: string
+    value: string | bigint | boolean
+  }>
+
+  /**
+   * The calls this call makes that the decoder also decoded, in order. Each
+   * child carries its own `path`, `target`, `rawCalldata`, warnings and risk.
+   * A renderer shows them under this call, recursively.
+   */
+  children?: DecodedFunction[]
+
+  /**
+   * A plain-language title for a signer, for example "The Safe approves
+   * UsdsPsmWrapper to spend at most 250,000 USDC." Set by the call-tree
+   * decoders. A renderer shows it under the call's location.
+   */
+  title?: string
+
+  /** Labeled values in readable units, shown by default. Raw values stay in `parameters`. */
+  rows?: Array<{ label: string; value: string }>
+
+  /**
+   * Labeled values a signer does not act on, shown only in the details. For
+   * example an ETH value of 0 or an order flag that is off.
+   */
+  detailRows?: Array<{ label: string; value: string }>
+
+
+  /** Hashes shown on their own labeled lines, never inside prose. */
+  hashes?: Array<{ label: string; value: Hex }>
+
+
+  /**
+   * A typed-data (EIP-712) signature this call carries, for
+   * `resolveTypedSignatures` to recover. See typed-data.ts.
+   */
+  typedSignature?: {
+    format: string
+    verifyingContract: Address
+    message: Record<string, unknown>
+    signature: Hex | null
+    claimedSigner: Address
+    contractSigner: boolean
+  }
+
   /** Warnings specific to this function */
   warnings?: string[]
 

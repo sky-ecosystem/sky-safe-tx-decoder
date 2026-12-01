@@ -62,7 +62,7 @@ pnpm --filter @shield3/sky-safe-ui dev
 
 The Paste a transaction page checks a transaction before it is in the Safe Queue Service queue. Open the Safe and select **Paste a transaction**.
 
-- Paste the JSON tab of the pending transaction from the Safe web app, or enter the fields. The Data tab shortens some values. A shortened value is rejected. A pasted JSON must contain all ten keys. A paste with a missing key is rejected.
+- Paste the JSON tab of the pending transaction from the Safe web app, or enter the fields. The Data tab shortens some values. A shortened value is rejected. A pasted JSON must contain every Safe transaction field except the nonce. A paste with a missing field is rejected. A paste without a nonce leaves the nonce empty for you to enter. Keys that are not Safe transaction fields are not read, and the page lists them under the input as "Not used". You can also drop a .json file onto the Transaction JSON box. The page reads it on this device, like a paste.
 - In the fields, the nonce starts at the one the Safe web app proposes. A nonce that is already used or already queued shows a warning.
 - The decoding, security warnings and hashes are the ones signers see for the queued transaction. Compare the safeTxHash with the Hashes tab and your hardware wallet. If they differ, do not sign.
 - The Safe Decoder Service decodes the calldata. Nothing you enter is stored or put in the URL.

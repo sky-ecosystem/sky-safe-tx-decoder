@@ -18,6 +18,11 @@ import {
   StUsdsRateSetterDecoder,
   PASConfiguratorDecoder,
   createPauAgentDecoders,
+  createCallTreeDecoders,
+  resolveHopeInBatch,
+  decodeBuiltIn,
+  findEmbeddedSafeTransactions,
+  resolveTypedSignatures,
   decodeMultiSend,
   isMultiSend,
   verifyDecodedData,
@@ -32,6 +37,7 @@ import {
   type DecodedTransactionData,
   type DecodedMultiSendTransaction,
   type DecodeVerificationResult,
+  type EmbeddedSafeTransactionReview,
 } from '@shield3/sky-safe-core';
 
 // Register custom decoders
@@ -41,6 +47,9 @@ decoderRegistry.register(new StUsdsRateSetterDecoder());
 decoderRegistry.register(new PASConfiguratorDecoder());
 // One per PAU AdministeredAgent — see packages/core/src/decoders/PAU.md.
 for (const decoder of createPauAgentDecoders()) decoderRegistry.register(decoder);
+// Morpho Bundler3 (every level), 1inch AggregationRouterV6 and the
+// UsdsPsmWrapper. See packages/core/src/decoders/MORPHO-1INCH.md.
+for (const decoder of createCallTreeDecoders()) decoderRegistry.register(decoder);
 
 /** One call inside a MultiSend, with every decoding of it this app has. */
 export interface MultiSendItem {
@@ -85,6 +94,8 @@ export interface AnalyzedTransaction {
   multiSendVerification: DecodeVerificationResult | null;
   /** Addresses from decoded parameters, for the address book check. */
   paramAddresses: `0x${string}`[];
+  /** Safe transactions on this Safe embedded in the decoded calls, with their hashes. */
+  embedded: EmbeddedSafeTransactionReview[];
 }
 
 /**
@@ -129,11 +140,13 @@ export function fieldsFromSafeTransactionData(tx: SafeTransactionData): Transact
 /**
  * Compute the hashes and decode the calldata.
  *
- * Synchronous: every network answer it needs (the Safe version and the API
- * decoding) is an input. The Sourcify fallback, the PAU dispatch check and the
- * security analysis run after this, from its result.
+ * Every network answer it needs (the Safe version and the API decoding) is an
+ * input. It is async only to recover the signer of a signed order with
+ * `resolveTypedSignatures`, which does not read the network. The Sourcify
+ * fallback, the PAU dispatch check and the security analysis run after this,
+ * from its result.
  */
-export function analyzeTransaction(input: {
+export async function analyzeTransaction(input: {
   network: string;
   chainId: number;
   safeAddress: `0x${string}`;
@@ -142,7 +155,7 @@ export function analyzeTransaction(input: {
   dataDecoded: SafeApiDataDecoded | null;
   /** See AnalyzedTransaction.apiDecoderFailed. */
   apiDecoderFailed?: boolean;
-}): AnalyzedTransaction {
+}): Promise<AnalyzedTransaction> {
   const { network, chainId, safeAddress, version, transaction: tx, dataDecoded } = input;
 
   // chainId comes from SafeRouteProvider — no manual network lookup here.
@@ -182,11 +195,11 @@ export function analyzeTransaction(input: {
 
         // Try to decode each nested transaction with custom decoders + preserve Safe API data
         multiSendTxs = nestedTxs.map((nestedTx, index) => {
-          const nestedDecoded = decoderRegistry.decode(nestedTx.to as `0x${string}`, nestedTx.data, network);
-
-          if (nestedDecoded) {
-            extracted.push(...extractAddressesFromDecodedTransaction(nestedDecoded));
-          }
+          // Built-in decoders, including ERC-20 calls. The Safe sends each entry.
+          const nestedDecoded = decodeBuiltIn(nestedTx.to as `0x${string}`, nestedTx.data, network, {
+            executor: safeAddress,
+            safe: safeAddress,
+          });
 
           // Get corresponding Safe API decoded data. Treat the Safe
           // service's "fallback" sentinel as no decoding, so an
@@ -200,13 +213,16 @@ export function analyzeTransaction(input: {
 
           return { tx: nestedTx, decoded: nestedDecoded, apiDecoded, verification };
         });
+        // A hope is high unless a later entry of this batch removes the permission.
+        resolveHopeInBatch(multiSendTxs.map((item) => ({ to: item.tx.to, node: item.decoded?.main })));
       }
     } else {
       // Try direct custom decoder
-      const decoded = decoderRegistry.decode(tx.to, tx.data, network);
+      // Built-in decoders, with the Safe as the sender and as the Safe this
+      // transaction belongs to.
+      const decoded = decodeBuiltIn(tx.to, tx.data, network, { executor: safeAddress, safe: safeAddress });
       if (decoded) {
         customDecoded = decoded;
-        extracted.push(...extractAddressesFromDecodedTransaction(decoded));
       } else if (dataDecoded && !isApiFallbackSentinel(dataDecoded)) {
         // If no custom decoder but Safe API has a real decoding, verify
         // it. The "fallback" sentinel is not a real decoding — skip it so
@@ -216,12 +232,26 @@ export function analyzeTransaction(input: {
     }
   }
 
+  // Recover signed orders, then collect addresses: a recovered signer goes
+  // through the address book check like any other address.
+  const decodings = customDecoded ? [customDecoded] : (multiSendTxs ?? []).map((item) => item.decoded);
+  for (const decoded of decodings) {
+    await resolveTypedSignatures(decoded, network);
+    if (decoded) extracted.push(...extractAddressesFromDecodedTransaction(decoded));
+  }
+
+  const trees = customDecoded
+    ? [{ decoded: customDecoded }]
+    : (multiSendTxs ?? []).map((item, i) => ({ decoded: item.decoded, batch: i + 1 }));
+  const embedded = findEmbeddedSafeTransactions({ trees, chainId, safeAddress, version, nonce: tx.nonce });
+
   return {
     network,
     chainId,
     safeAddress,
     version,
     transaction: tx,
+    embedded,
     dataDecoded,
     apiDecoderFailed: input.apiDecoderFailed ?? false,
     hashes,
