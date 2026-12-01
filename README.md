@@ -187,6 +187,21 @@ from its origin, and a deployment that answers 404 for that file behaves exactly
 Nothing from the service is persisted, and a failed fetch shows a red banner and
 leaves every address without a built-in, CSV or My Safes label unknown. Contract: [`docs/address-book-api.md`](docs/address-book-api.md).
 
+### Safe API key
+
+Requests to `https://api.safe.global` without a key share a monthly quota. That covers the Safe Transaction Service, the Safe Queue Service and the Safe Decoder Service. When the quota is used up, the service answers "Monthly quota exceeded" and the tool says that a key fixes it. With a key, every request to `https://api.safe.global` sends `Authorization: Bearer <key>`. Without one, requests go out unchanged.
+
+- **CLI:** set the `SAFE_API_KEY` environment variable. There is no command-line flag, because a flag value ends up in shell history.
+
+  ```bash
+  export SAFE_API_KEY=...   # or load it from a file: set -a; . ./safe-api.env; set +a
+  sky-safe verify --address <safe-address> --nonce 520
+  ```
+
+- **Web UI:** Settings → Safe API key. The key is stored in this browser's localStorage on this device only, shown masked, and removed with Clear.
+
+The key is never printed, logged, put in a URL or exported. A 401 or 403 says that the Safe API rejected the key, or that it requires one.
+
 ### From Source
 
 ```bash
