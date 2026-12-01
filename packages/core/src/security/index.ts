@@ -30,6 +30,10 @@ export {
   isGuardManagementFunction,
 } from './module-guard-checks.js';
 
+// Safe transactions embedded in a decoded call
+export { findEmbeddedSafeTransactions } from './embedded-transactions.js';
+export type { EmbeddedSafeTransaction as EmbeddedSafeTransactionReview } from './embedded-transactions.js';
+
 // Utilities
 export { decodeMultiSend, isMultiSend } from './multisend-decoder.js';
 export type { DecodedMultiSendTransaction } from './multisend-decoder.js';
@@ -37,6 +41,7 @@ export type { DecodedMultiSendTransaction } from './multisend-decoder.js';
 // Constants
 export {
   MULTISEND_CALL_ONLY,
+  MULTISEND,
   SAFE_MIGRATION,
   SIGN_MESSAGE_LIB,
   TRUSTED_DELEGATE_CALL_ADDRESSES,

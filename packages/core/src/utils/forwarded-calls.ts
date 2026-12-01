@@ -335,6 +335,19 @@ interface CustomCallSummary {
   riskLevel?: string
   /** Bytes past the decoded arguments. See DecodedFunction.trailingCalldata. */
   trailingCalldata?: string
+  /** Calls this call makes, decoded. Read recursively. See DecodedFunction.children. */
+  children?: ReadonlyArray<CustomCallSummary>
+}
+
+/** Every call in a list of decoded call trees, children included. */
+function everyCall(calls: ReadonlyArray<CustomCallSummary>): CustomCallSummary[] {
+  const out: CustomCallSummary[] = []
+  const visit = (call: CustomCallSummary): void => {
+    out.push(call)
+    for (const child of call.children ?? []) visit(child)
+  }
+  for (const call of calls) visit(call)
+  return out
 }
 
 /**
@@ -345,11 +358,12 @@ interface CustomCallSummary {
  * - the Safe API decoding failed the re-encode check (`mismatch`). The service
  *   served a decoding of different bytes, so this holds even where a custom
  *   decoder decoded the call;
- * - a custom decoder decoded it but rated the main call or any nested call
- *   high risk, which is how a decoder reports a call it cannot name;
+ * - a custom decoder decoded it but rated the main call or any nested call,
+ *   at any depth of `children`, high risk, which is how a decoder reports a
+ *   call it cannot name;
  * - a custom decoder found bytes past the decoded arguments of the main call
- *   or any nested call (`trailingCalldata`). The display then does not cover
- *   every byte being signed;
+ *   or any nested call, at any depth (`trailingCalldata`). The display then
+ *   does not cover every byte being signed;
  * - no custom decoder decoded it and no usable one-layer decoding exists;
  * - no custom decoder decoded it and the one-layer decoding did not re-encode
  *   exactly (`trailing-data` or `unverifiable`). The decoding then does not
@@ -374,7 +388,7 @@ export function isCallFullyDecoded(call: {
   if (!call.data || call.data === '0x') return true
   if (call.verification?.status === 'mismatch') return false
   if (call.custom) {
-    const calls = [call.custom.main, ...(call.custom.nested ?? [])]
+    const calls = everyCall([call.custom.main, ...(call.custom.nested ?? [])])
     return !calls.some(c => c.riskLevel === 'high' || c.trailingCalldata !== undefined)
   }
   if (!call.decoded) return false

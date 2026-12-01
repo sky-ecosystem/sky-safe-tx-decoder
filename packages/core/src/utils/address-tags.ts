@@ -170,7 +170,7 @@ export function _clearNetworkBuiltIns(): void {
 for (const addr of MULTISEND_CALL_ONLY) {
   registerCoreBuiltIn(addr, {
     label: 'MultiSendCallOnly',
-    description: 'Safe batching contract for multiple calls',
+    description: 'MultiSendCallOnly: Safe library that executes a batch of calls and rejects delegatecall entries.',
     category: 'safe-contract',
   })
 }
@@ -179,7 +179,7 @@ for (const addr of MULTISEND_CALL_ONLY) {
 for (const addr of SAFE_MIGRATION) {
   registerCoreBuiltIn(addr, {
     label: 'SafeMigration',
-    description: 'Safe contract migration library',
+    description: 'SafeMigration: Safe library that migrates a Safe to another Safe version.',
     category: 'safe-contract',
   })
 }
@@ -188,7 +188,7 @@ for (const addr of SAFE_MIGRATION) {
 for (const addr of SIGN_MESSAGE_LIB) {
   registerCoreBuiltIn(addr, {
     label: 'SignMessageLib',
-    description: 'Off-chain message signing library',
+    description: 'SignMessageLib: Safe library that signs off-chain messages.',
     category: 'safe-contract',
   })
 }
@@ -197,7 +197,7 @@ for (const addr of SIGN_MESSAGE_LIB) {
 for (const addr of TRUSTED_MODULES) {
   registerCoreBuiltIn(addr, {
     label: 'Allowance Module',
-    description: 'Spending limit module for Safe',
+    description: 'Allowance Module: Safe module that sets spending limits.',
     category: 'safe-contract',
   })
 }
@@ -207,12 +207,12 @@ for (const addr of TRUSTED_MODULES) {
 // and so the address-book check classifies them as known rather than warning.
 registerCoreBuiltIn('0x0000000000000000000000000000000000000000', {
   label: 'Burn Address',
-  description: 'Zero address — tokens sent here are permanently destroyed',
+  description: 'Burn Address: zero address. Tokens sent to the zero address are permanently destroyed.',
   category: 'other',
 })
 registerCoreBuiltIn('0x000000000000000000000000000000000000dEaD', {
   label: 'Burn Address',
-  description: '"dEaD" burn address — tokens sent here are permanently destroyed',
+  description: 'Burn Address: "dEaD" burn address. Tokens sent to the burn address are permanently destroyed.',
   category: 'other',
 })
 

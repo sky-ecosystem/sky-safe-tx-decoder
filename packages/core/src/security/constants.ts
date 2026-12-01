@@ -23,6 +23,20 @@ export const MULTISEND_CALL_ONLY: readonly Address[] = [
 ] as const;
 
 /**
+ * MultiSend addresses (the regular batch library, which also executes
+ * delegatecall entries). Not trusted for delegatecall. Confirmed against
+ * safe-global/safe-deployments: v1.3.0 multi_send (canonical, eip155, zksync)
+ * and v1.4.1 multi_send (canonical, zksync).
+ */
+export const MULTISEND: readonly Address[] = [
+  '0xA238CBeb142c10Ef7Ad8442C6D1f9E89e07e7761', // v1.3.0 (canonical)
+  '0x998739BFdAAdde7C933B942a68053933098f9EDa', // v1.3.0 (eip155)
+  '0x0dFcccB95225ffB03c6FBB2559B530C2B7C8A912', // v1.3.0 (zksync)
+  '0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526', // v1.4.1 (canonical)
+  '0x309D0B190FeCCa8e1D5D8309a16F7e3CB133E885', // v1.4.1 (zksync)
+] as const;
+
+/**
  * SafeMigration addresses (trusted for Safe contract migrations)
  * Reference: safe_hashes.sh lines 198-206
  */
