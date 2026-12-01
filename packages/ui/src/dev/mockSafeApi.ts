@@ -100,7 +100,7 @@ function json(body: unknown): Response {
  * The sentinel Safe's on-chain nonce.
  *
  * Every fixture is served as not executed. With this nonce, fixtures 0 to 12
- * count as used and 13 and 14 as queued, so proposer mode recommends 15 and
+ * count as used and 13 to 18 as queued, so proposer mode recommends 19 and
  * can show both nonce warnings.
  */
 const MOCK_ONCHAIN_NONCE = 13

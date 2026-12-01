@@ -1,0 +1,22 @@
+{
+  "description": "Synthetic embedded Safe transaction, nonce 16, on its own: one token transfer.",
+  "version": "1.3.0",
+  "transaction": {
+    "safe": "0xfeEDfaCeFeEdFaceFEedFACefEEDFaCEfEeDfAce",
+    "to": "0x6B175474E89094C44Da98b954EedeAC495271d0F",
+    "value": "0",
+    "data": "0xa9059cbb0000000000000000000000007ec10000000000000000000000000000000000010000000000000000000000000000000000000000000000000de0b6b3a7640000",
+    "operation": 0,
+    "safeTxGas": "0",
+    "baseGas": "0",
+    "gasPrice": "0",
+    "gasToken": "0x0000000000000000000000000000000000000000",
+    "refundReceiver": "0x0000000000000000000000000000000000000000",
+    "nonce": "16",
+    "isExecuted": false,
+    "isSuccessful": null,
+    "confirmations": [],
+    "dataDecoded": null,
+    "safeTxHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}
