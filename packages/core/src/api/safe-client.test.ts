@@ -140,7 +140,7 @@ describe('decodeData', () => {
   });
 
   it('fails on any other non-2xx answer, naming the status', async () => {
-    for (const status of [400, 403, 422, 500, 503]) {
+    for (const status of [400, 422, 500, 503]) {
       stubFetch([{ status, body: { detail: 'x' } }]);
       expect(await new SafeApiClient('ethereum').decodeData(TRANSFER_DATA, USDC)).toEqual({
         status: 'failed',

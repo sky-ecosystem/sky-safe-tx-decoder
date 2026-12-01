@@ -1,10 +1,12 @@
 /**
- * Session-only app settings.
+ * App settings.
  *
- * Like the address book, settings are held in memory only — there is no
- * localStorage anywhere in this app, and that is deliberate for a security
- * tool. A setting therefore resets to its default on every load, and the
- * default is the safe one.
+ * Like the address book, settings are held in memory only, so a setting resets
+ * to its default on every load, and the default is the safe one. The one
+ * exception is the Safe API key, kept in localStorage on this device so a
+ * signer does not paste it on every visit. It is sent only to
+ * https://api.safe.global, as a bearer token, and is never logged, put in a
+ * URL or exported.
  *
  * Two settings. The remote address book URL here is the manual override only:
  * the deployment's own URL is read at run time from /sky-safe-config.json (see
@@ -22,6 +24,30 @@
  */
 
 import { createContext, useContext, useState, type ReactNode } from 'react';
+import { setSafeApiKey as setCoreSafeApiKey } from '@shield3/sky-safe-core';
+
+/** localStorage key for the Safe API key. This device only. */
+const SAFE_API_KEY_STORAGE = 'sky-safe:safe-api-key';
+
+function readStoredSafeApiKey(): string {
+  try {
+    return window.localStorage.getItem(SAFE_API_KEY_STORAGE) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredSafeApiKey(key: string): void {
+  try {
+    if (key) window.localStorage.setItem(SAFE_API_KEY_STORAGE, key);
+    else window.localStorage.removeItem(SAFE_API_KEY_STORAGE);
+  } catch {
+    // Storage blocked or unavailable. The key still applies for this session.
+  }
+}
+
+// Apply a stored key before any request goes out.
+setCoreSafeApiKey(readStoredSafeApiKey());
 
 interface SettingsValue {
   /** Fetch a verified ABI from Sourcify when the Safe API cannot decode a call. */
@@ -34,6 +60,10 @@ interface SettingsValue {
    */
   remoteAddressBookUrl: string;
   setRemoteAddressBookUrl: (url: string) => void;
+  /** Whether a Safe API key is stored. The key itself stays out of React state. */
+  hasSafeApiKey: boolean;
+  /** Store a Safe API key on this device, or clear it with an empty string. */
+  setSafeApiKey: (key: string) => void;
 }
 
 const SettingsContext = createContext<SettingsValue | null>(null);
@@ -43,10 +73,24 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   // Always empty at startup. A signer running a local copy can type a URL for
   // the session; nothing is written anywhere and nothing survives the tab.
   const [remoteAddressBookUrl, setRemoteAddressBookUrl] = useState('');
+  const [hasSafeApiKey, setHasSafeApiKey] = useState(() => readStoredSafeApiKey() !== '');
+  const setSafeApiKey = (key: string) => {
+    const trimmed = key.trim();
+    writeStoredSafeApiKey(trimmed);
+    setCoreSafeApiKey(trimmed);
+    setHasSafeApiKey(trimmed !== '');
+  };
 
   return (
     <SettingsContext.Provider
-      value={{ sourcifyFallback, setSourcifyFallback, remoteAddressBookUrl, setRemoteAddressBookUrl }}
+      value={{
+        sourcifyFallback,
+        setSourcifyFallback,
+        remoteAddressBookUrl,
+        setRemoteAddressBookUrl,
+        hasSafeApiKey,
+        setSafeApiKey,
+      }}
     >
       {children}
     </SettingsContext.Provider>

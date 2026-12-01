@@ -11,7 +11,13 @@
 
 import { createRequire } from 'node:module'
 import { Command } from 'commander'
+import { setSafeApiKey } from '@shield3/sky-safe-core'
 import { createVerifyCommand } from './commands/verify.js'
+
+// Safe API key, from the environment only. A command-line flag would put the
+// key in shell history. The key is sent as a bearer token to
+// https://api.safe.global and is never printed.
+setSafeApiKey(process.env.SAFE_API_KEY)
 
 // Read the version from package.json rather than repeating it here. The literal
 // that used to sit in this file said 0.1.5 while the package was 0.3.0, so

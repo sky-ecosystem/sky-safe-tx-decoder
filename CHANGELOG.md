@@ -33,6 +33,10 @@ Transactions come from the Safe Queue Service, and decodings from the Safe Decod
 - **A transaction that is not pending shows its confirmation count alone, on the Safe page and the transaction page.** The CLI does this for an executed transaction. The current threshold can differ from the threshold at execution. A pending transaction shows the count and the current threshold.
 - **The development mock serves the Safe Queue Service and Safe Decoder Service routes.** Fixtures come in the Safe Queue Service record shape. A fixture with a zero safeTxHash gets a placeholder equal to its nonce padded to 32 bytes.
 
+### Added
+
+- **Safe API key.** With a key, every request to `https://api.safe.global` sends `Authorization: Bearer <key>`: the Safe Transaction Service, the Safe Queue Service and the Safe Decoder Service. The CLI reads the key from `SAFE_API_KEY`. The web UI has a Safe API key field in Settings, stored in localStorage on this device only and shown masked. A 401 or 403 says that the Safe API rejected the key or requires one. A 429 "Monthly quota exceeded" says that the quota for requests without a key is used up, and is not retried. The key does not appear in logs, URLs, error messages or exports.
+
 ## [0.6.0] — 2026-10-19
 
 A page to paste and check a transaction before it is proposed, decoding of the PSM and ERC-4626 facets and of `AdministeredAgent.call`, and a CLI that no longer prints an all-clear under a call it has not decoded and verified.

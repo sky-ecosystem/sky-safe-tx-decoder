@@ -6,7 +6,9 @@ export class SafeApiError extends Error {
   constructor(
     message: string,
     public readonly statusCode?: number,
-    public readonly response?: unknown
+    public readonly response?: unknown,
+    /** False for a failure that a retry cannot fix, such as an exhausted quota. */
+    public readonly retryable: boolean = true
   ) {
     super(message)
     this.name = 'SafeApiError'
