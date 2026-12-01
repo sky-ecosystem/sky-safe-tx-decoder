@@ -238,20 +238,24 @@ function invalidJsonMessage(text: string): string {
 }
 
 export type ReadSafeTxJsonResult =
-  | { ok: true; values: SafeTxFieldValues }
+  | { ok: true; values: SafeTxFieldValues; ignoredKeys: string[] }
   | { ok: false; error: SafeTxInputError };
 
 /**
- * Read the JSON from Safe's JSON tab into field text.
+ * Read a JSON object with the Safe transaction fields into field text.
  *
- * Checks structure only: valid JSON, one object, no unknown or repeated key,
- * all ten keys present, and each value of a type the JSON tab uses. Numbers
+ * Checks structure only: valid JSON, one object, no repeated key, every
+ * required field present, and each value of a type the JSON tab uses. Numbers
  * may be JSON numbers or decimal strings. The values themselves are checked
  * by `validateSafeTxFields`.
  *
- * The JSON tab always writes all ten keys. A missing key means the paste is
- * incomplete, so nothing is filled in for it: not a default, not the nonce
- * the Safe would use next.
+ * A key that is not a Safe transaction field is not read. Its name goes in
+ * `ignoredKeys`, in input order. No other key name stands in for a field, so
+ * a misspelled field is a missing field.
+ *
+ * Every field except `nonce` is required. A missing field is an error and
+ * nothing is filled in for it. A missing `nonce` leaves the nonce empty for
+ * the person to enter: not a default, not the nonce the Safe would use next.
  */
 export function readSafeTxJson(text: string): ReadSafeTxJsonResult {
   const fail = (message: string, field: SafeTxField | null = null): ReadSafeTxJsonResult => ({
@@ -278,10 +282,9 @@ export function readSafeTxJson(text: string): ReadSafeTxJsonResult {
   }
 
   const record = parsed as Record<string, unknown>;
-  for (const key of Object.keys(record)) {
-    if (!isSafeTxField(key)) return fail(`Unknown key "${key}". Copy the transaction from the JSON tab.`);
-  }
-  const missing = SAFE_TX_FIELDS.filter((key) => !Object.prototype.hasOwnProperty.call(record, key));
+  const ignoredKeys = topLevelKeys(text).filter((key) => !isSafeTxField(key));
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(record, key);
+  const missing = SAFE_TX_FIELDS.filter((key) => key !== 'nonce' && !has(key));
   if (missing.length > 0) {
     const names = missing.map((key) => `"${key}"`).join(', ');
     return fail(
@@ -292,6 +295,7 @@ export function readSafeTxJson(text: string): ReadSafeTxJsonResult {
 
   const values = defaultSafeTxFieldValues();
   for (const key of SAFE_TX_FIELDS) {
+    if (key === 'nonce' && !has(key)) continue;
     const raw = record[key];
     if (key === 'operation' || INTEGER_FIELDS.includes(key)) {
       if (typeof raw === 'number') {
@@ -313,7 +317,7 @@ export function readSafeTxJson(text: string): ReadSafeTxJsonResult {
     }
   }
 
-  return { ok: true, values };
+  return { ok: true, values, ignoredKeys };
 }
 
 function looksTruncated(value: string): boolean {
@@ -420,8 +424,9 @@ export function validateSafeTxFields(values: SafeTxFieldValues): ValidateSafeTxR
 }
 
 /**
- * Read and validate Safe's JSON tab in one step. A paste that omits any of
- * the ten keys, the nonce included, is rejected and names the missing keys.
+ * Read and validate Safe's JSON tab in one step. A paste that omits a
+ * required field is rejected and names the missing keys. A paste without a
+ * nonce fails validation on the empty nonce.
  */
 export function parseSafeTxJson(text: string): ValidateSafeTxResult {
   const read = readSafeTxJson(text);
