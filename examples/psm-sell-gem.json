@@ -1,0 +1,22 @@
+{
+  "description": "Synthetic UsdsPsmWrapper sellGem, nonce 18, on its own.",
+  "version": "1.3.0",
+  "transaction": {
+    "safe": "0xfeEDfaCeFeEdFaceFEedFACefEEDFaCEfEeDfAce",
+    "to": "0xA188EEC8F81263234dA3622A406892F3D630f98c",
+    "value": "0",
+    "data": "0x95991276000000000000000000000000feedfacefeedfacefeedfacefeedfacefeedface0000000000000000000000000000000000000000000000000000001176592e00",
+    "operation": 0,
+    "safeTxGas": "0",
+    "baseGas": "0",
+    "gasPrice": "0",
+    "gasToken": "0x0000000000000000000000000000000000000000",
+    "refundReceiver": "0x0000000000000000000000000000000000000000",
+    "nonce": "18",
+    "isExecuted": false,
+    "isSuccessful": null,
+    "confirmations": [],
+    "dataDecoded": null,
+    "safeTxHash": "0x475f99e6c5cd59134dc098dba9e574cd76a8909d8a0290d0571a0b837d8821e5"
+  }
+}
