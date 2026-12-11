@@ -57,6 +57,10 @@ Transactions come from the Safe Queue Service, and decodings from the Safe Decod
 - Synthetic examples, one per decoder, for `verify -f`, Paste a transaction and the dev mock: a minimal flash-loan bundle (nonce 15), its embedded transaction (16), a 1inch fill (17) and a PSM sellGem call (18). `scripts/generate-flash-loan-fixtures.ts` writes them.
 - **Drop a .json file onto the Transaction JSON box** on the Paste a transaction page. FileReader reads it on this device. The page reads its text exactly as a paste. A file whose name does not end in .json shows "The file is not a .json file."
 
+### Security
+
+- `react-router-dom` 7.18.3 (was 7.18.2). It fixes a slow regular expression in route matching (GitHub advisory for react-router before 7.18.3).
+
 ## [0.6.0] — 2026-10-19
 
 A page to paste and check a transaction before it is proposed, decoding of the PSM and ERC-4626 facets and of `AdministeredAgent.call`, and a CLI that no longer prints an all-clear under a call it has not decoded and verified.
