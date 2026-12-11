@@ -234,11 +234,21 @@ export function describeAmount(network: string, token: Address, raw: bigint): st
 const SUMMARY_PREFIXES = ['⚠️ High-risk entries below:', '⚠️ Entries with bytes after the decoded arguments:']
 
 /**
+ * Whether a node carries a finding of its own: a warning, other than a tree
+ * summary, or bytes after its decoded arguments. A risk level without one of
+ * these is not a finding.
+ */
+export function hasOwnFinding(node: DecodedFunction): boolean {
+  const own = (node.warnings ?? []).filter(w => !SUMMARY_PREFIXES.some(prefix => w.startsWith(prefix)))
+  return own.length > 0 || node.trailingCalldata !== undefined
+}
+
+/**
  * The calls in a decoded tree that carry a finding of their own, by level.
  *
- * A call rated high only because a call inside it is high is not counted
- * again: the finding is the inner call's. A medium rating always comes with a
- * warning on the call itself.
+ * A call counts only with a warning or a failed check of its own. A call
+ * rated high or medium only because of a call inside it, or only by its risk
+ * level, does not count.
  */
 export function treeFindings(decoded: { main: DecodedFunction; nested?: DecodedFunction[] } | null | undefined): {
   high: DecodedFunction[]
@@ -248,14 +258,9 @@ export function treeFindings(decoded: { main: DecodedFunction; nested?: DecodedF
   const medium: DecodedFunction[] = []
   if (!decoded) return { high, medium }
   for (const node of flattenTree([decoded.main, ...(decoded.nested ?? [])])) {
-    const own = (node.warnings ?? []).filter(w => !SUMMARY_PREFIXES.some(prefix => w.startsWith(prefix)))
-    if (node.riskLevel === 'high') {
-      const highChild = (node.children ?? []).some(child => child.riskLevel === 'high')
-      const nestedHigh = node === decoded.main && (decoded.nested ?? []).some(child => child.riskLevel === 'high')
-      if (own.length > 0 || node.trailingCalldata !== undefined || (!highChild && !nestedHigh)) high.push(node)
-    } else if (node.riskLevel === 'medium') {
-      medium.push(node)
-    }
+    if (!hasOwnFinding(node)) continue
+    if (node.riskLevel === 'high') high.push(node)
+    else if (node.riskLevel === 'medium') medium.push(node)
   }
   return { high, medium }
 }

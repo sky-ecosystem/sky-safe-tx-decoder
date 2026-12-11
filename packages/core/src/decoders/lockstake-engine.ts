@@ -149,8 +149,43 @@ function annotate(fn: DecodedFunction, functionName: string, args: readonly unkn
       ]
       break
     }
-    default:
-      fn.title = `The sender calls ${functionName} on LockstakeEngine.`
+    case 'open': {
+      const [index] = args as [bigint]
+      fn.title = `The sender opens ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: 'the sender' },
+        { label: 'Position', value: String(index) },
+      ]
+      break
+    }
+    case 'selectVoteDelegate': {
+      const [owner, index, voteDelegate] = args as [Address, bigint, Address]
+      const none = /^0x0{40}$/i.test(voteDelegate)
+      fn.title = none
+        ? `The sender removes the vote delegate of ${position(index)}.`
+        : `The sender selects a vote delegate for ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'Position', value: String(index) },
+        { label: 'Vote delegate', value: none ? 'none' : voteDelegate },
+      ]
+      break
+    }
+    case 'selectFarm': {
+      const [owner, index, farm] = args as [Address, bigint, Address]
+      const none = /^0x0{40}$/i.test(farm)
+      fn.title = none
+        ? `The sender removes the staking farm of ${position(index)}.`
+        : `The sender selects a staking farm for ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'Position', value: String(index) },
+        { label: 'Farm', value: none ? 'none' : farm },
+      ]
+      break
+    }
+    // Any other function gets no title. It renders with its explanation and
+    // parameters, as before.
   }
   return fn
 }

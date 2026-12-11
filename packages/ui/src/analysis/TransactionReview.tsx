@@ -30,6 +30,7 @@ import {
   type EmbeddedSafeTransactionReview,
   treeFindings,
   flattenTree,
+  hasOwnFinding,
   callLocation,
   getAddressTags,
 } from '@shield3/sky-safe-core';
@@ -166,8 +167,13 @@ function NestedCallCard({ call, label }: { call: DecodedFunction; label: string 
   const children = call.children ?? [];
   const plain = call.title !== undefined;
   const ownWarnings = call.warnings ?? [];
+  // A rating shows only with a finding: a warning or failed check on this
+  // call, or on a call inside it. A risk level alone does not show.
+  const ownFinding = hasOwnFinding(call);
+  const childFinding = flattenTree(children).some(hasOwnFinding);
+  const rated = (call.riskLevel === 'high' || call.riskLevel === 'medium') && (ownFinding || childFinding);
   return (
-    <div className={`rounded-lg p-4 border ${plain && call.riskLevel === 'high' ? 'bg-red-50 border-red-300' : 'bg-gray-50'}`}>
+    <div className={`rounded-lg p-4 border ${rated && call.riskLevel === 'high' ? 'bg-red-50 border-red-300' : 'bg-gray-50'}`}>
       <div className="flex items-start gap-2 mb-2">
         <span className="text-xs font-semibold text-purple-700 bg-purple-100 px-2 py-1 rounded">{label}</span>
         <div className="flex-1 min-w-0">
@@ -182,7 +188,7 @@ function NestedCallCard({ call, label }: { call: DecodedFunction; label: string 
             </>
           )}
         </div>
-        {plain && (call.riskLevel === 'high' || call.riskLevel === 'medium') && (
+        {plain && rated && (
           <span
             className={`text-xs font-semibold px-2 py-0.5 rounded whitespace-nowrap ${
               call.riskLevel === 'high' ? 'bg-red-100 text-red-800' : 'bg-yellow-100 text-yellow-800'
@@ -246,7 +252,7 @@ function NestedCallCard({ call, label }: { call: DecodedFunction; label: string 
           ))}
         </div>
       )}
-      {plain && ownWarnings.length > 0 && (
+      {ownWarnings.length > 0 && (
         <div
           className={`mt-2 rounded p-2 space-y-1 border ${
             call.riskLevel === 'high' ? 'bg-red-50 border-red-200' : 'bg-yellow-50 border-yellow-200'

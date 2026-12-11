@@ -44,6 +44,7 @@ import { JUG_DRIP_SELECTOR, MCD_JUG_ADDRESS, decodeJugNode } from './mcd-jug.js'
 import { SAFE_EXEC_TRANSACTION_SELECTOR, decodeSafeExecNode } from './safe-exec.js'
 import {
   MAX_TREE_DEPTH,
+  hasOwnFinding,
   flattenTree,
   liftChildRisk,
   notDecodedNode,
@@ -148,10 +149,9 @@ export function decodeCallTree(to: Address, data: Hex, network: string): Decoded
 function toTransactionData(root: DecodedFunction): DecodedTransactionData {
   const { children, ...main } = root
   const all = flattenTree(children)
-  const high = all.filter(node => node.riskLevel === 'high' && node.path)
   const trailing = all.filter(node => node.trailingCalldata !== undefined && node.path)
-  // Report the deepest high-risk calls: a parent is high risk because a child is.
-  const leaves = high.filter(node => !high.some(other => other !== node && other.path!.startsWith(`${node.path}.`)))
+  // Report the calls with a high finding of their own.
+  const leaves = all.filter(node => node.riskLevel === 'high' && node.path && hasOwnFinding(node))
   const warnings = [...(main.warnings ?? [])]
   const where = (nodes: DecodedFunction[]) => nodes.map(node => callLocation(node)).join('; ')
   if (leaves.length > 0) {

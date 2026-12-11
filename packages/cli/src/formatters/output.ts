@@ -436,6 +436,14 @@ function printTreeNode(func: DecodedFunction, depth: number): void {
   if (func.target) console.log(`${pad}  ${chalk.dim('Contract:')} ${chalk.cyan(func.target)}${addressLabel(func.target)}`);
   for (const row of func.rows ?? []) console.log(`${pad}  ${chalk.dim(`${row.label}:`)} ${chalk.cyan(row.value)}${addressLabel(row.value)}`);
   for (const hash of func.hashes ?? []) printHashLine(hash.label, hash.value, `${pad}  `);
+  // A call without a plain title shows its explanation and parameters, as a
+  // decoder result without a call tree does.
+  if (func.title === undefined) {
+    for (const line of func.explanation.split('\n')) console.log(`${pad}  ${chalk.italic(line)}`);
+    for (const param of func.parameters) {
+      console.log(`${pad}  ${chalk.dim(param.name)} (${chalk.dim(param.type)}): ${String(param.value)}${addressLabel(String(param.value))}`);
+    }
+  }
   for (const warning of func.warnings ?? []) {
     const marked = warning.startsWith('⚠️') ? warning : `⚠️  ${warning}`;
     console.log(`${pad}  ${func.riskLevel === 'high' ? chalk.red(marked) : chalk.yellow(marked)}`);
@@ -449,10 +457,12 @@ function printTreeNode(func: DecodedFunction, depth: number): void {
     for (const field of func.callFields ?? []) {
       console.log(`${pad}    ${chalk.dim(`${field.name} (${field.type}):`)} ${String(field.value)}`);
     }
-    // A plain-words card states the explanation in its title and rows.
-    if (func.title === undefined) for (const line of func.explanation.split('\n')) console.log(`${pad}    ${chalk.italic(line)}`);
-    for (const param of func.parameters) {
-      console.log(`${pad}    ${chalk.dim(param.name)} (${chalk.dim(param.type)}): ${String(param.value)}`);
+    // A plain-words card states the explanation in its title and rows. A
+    // call without a title printed its parameters above.
+    if (func.title !== undefined) {
+      for (const param of func.parameters) {
+        console.log(`${pad}    ${chalk.dim(param.name)} (${chalk.dim(param.type)}): ${String(param.value)}`);
+      }
     }
     if (func.rawCalldata) console.log(`${pad}    ${chalk.dim('Raw calldata:')} ${chalk.gray(func.rawCalldata)}`);
   }

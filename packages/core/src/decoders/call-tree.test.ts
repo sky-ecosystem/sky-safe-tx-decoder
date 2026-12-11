@@ -531,3 +531,65 @@ describe('a GeneralAdapter1 transfer of type(uint256).max', () => {
     )
   })
 })
+
+describe('a LockstakeEngine multicall that opens, locks, delegates and stakes', () => {
+  const LOCKSTAKE = '0xCe01C90dE7FD1bcFa39e237FE6D8D9F569e8A6a3' as Address
+  if (!decoderRegistry.getDecoder(LOCKSTAKE, 'ethereum')) decoderRegistry.register(new LockstakeEngineDecoder())
+  const ABI = parseAbi([
+    'function open(uint256 index) returns (address urn)',
+    'function lock(address owner, uint256 index, uint256 wad, uint16 ref)',
+    'function selectVoteDelegate(address owner, uint256 index, address voteDelegate)',
+    'function selectFarm(address owner, uint256 index, address farm, uint16 ref)',
+    'function multicall(bytes[] data) returns (bytes[] results)',
+  ])
+  const DELEGATE = '0x00000000000000000000000000000000000de1e9' as Address
+  const FARM = '0x38E4254bD82ED5Ee97CD1C4278FAae748d998865' as Address
+  const data = encodeFunctionData({
+    abi: ABI,
+    functionName: 'multicall',
+    args: [
+      [
+        encodeFunctionData({ abi: ABI, functionName: 'open', args: [7n] }),
+        encodeFunctionData({ abi: ABI, functionName: 'lock', args: [SYNTHETIC_SAFE, 7n, 1000n * 10n ** 18n, 0] }),
+        encodeFunctionData({ abi: ABI, functionName: 'selectVoteDelegate', args: [SYNTHETIC_SAFE, 7n, DELEGATE] }),
+        encodeFunctionData({ abi: ABI, functionName: 'selectFarm', args: [SYNTHETIC_SAFE, 7n, FARM, 0] }),
+      ],
+    ],
+  })
+
+  it('titles each call and states the delegate and the farm in rows', () => {
+    const decoded = decode(LOCKSTAKE, data)
+    const [open, lock, delegate, farm] = decoded.nested!
+    expect(open!.title).toBe('The Safe opens LockstakeEngine position 7.')
+    expect(open!.rows).toEqual([
+      { label: 'Owner', value: SYNTHETIC_SAFE },
+      { label: 'Position', value: '7' },
+    ])
+    expect(lock!.title).toBe('The Safe locks 1,000 SKY in LockstakeEngine position 7.')
+    expect(delegate!.title).toBe('The Safe selects a vote delegate for LockstakeEngine position 7.')
+    expect(delegate!.rows).toEqual([
+      { label: 'Owner', value: SYNTHETIC_SAFE },
+      { label: 'Position', value: '7' },
+      { label: 'Vote delegate', value: DELEGATE },
+    ])
+    expect(farm!.title).toBe('The Safe selects a staking farm for LockstakeEngine position 7.')
+    expect(farm!.rows!.find(row => row.label === 'Farm')!.value).toBe(FARM)
+  })
+
+  it('does not count a risk level without a warning as a finding', () => {
+    const decoded = decode(LOCKSTAKE, data)
+    expect(decoded.nested![2]!.riskLevel).toBe('medium')
+    expect(decoded.nested![2]!.warnings ?? []).toEqual([])
+    expect(treeFindings(decoded)).toEqual({ high: [], medium: [] })
+    const single = decode(LOCKSTAKE, encodeFunctionData({ abi: ABI, functionName: 'selectVoteDelegate', args: [SYNTHETIC_SAFE, 7n, DELEGATE] }))
+    expect(treeFindings(single)).toEqual({ high: [], medium: [] })
+  })
+
+  it('removes the delegate and the farm with the zero address', () => {
+    const zero = '0x0000000000000000000000000000000000000000' as Address
+    const delegate = decode(LOCKSTAKE, encodeFunctionData({ abi: ABI, functionName: 'selectVoteDelegate', args: [SYNTHETIC_SAFE, 7n, zero] })).main
+    expect(delegate.title).toBe('The Safe removes the vote delegate of LockstakeEngine position 7.')
+    const farm = decode(LOCKSTAKE, encodeFunctionData({ abi: ABI, functionName: 'selectFarm', args: [SYNTHETIC_SAFE, 7n, zero, 0] })).main
+    expect(farm.title).toBe('The Safe removes the staking farm of LockstakeEngine position 7.')
+  })
+})
