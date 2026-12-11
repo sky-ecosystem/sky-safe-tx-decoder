@@ -95,6 +95,11 @@ export default function ProposeTransaction() {
 
   const [jsonText, setJsonText] = useState('');
   const [jsonError, setJsonError] = useState<SafeTxInputError | null>(null);
+  // Keys of the pasted object that are not Safe transaction fields, in input order.
+  const [ignoredKeys, setIgnoredKeys] = useState<string[]>([]);
+  // A .json file dragged onto the JSON box, as in the address-book CSV drop.
+  const [jsonDragOver, setJsonDragOver] = useState(false);
+  const [dropError, setDropError] = useState<string | null>(null);
   const [fields, setFields] = useState<SafeTxFieldValues>(defaultSafeTxFieldValues);
 
   const [analyzed, setAnalyzed] = useState<AnalyzedTransaction | null>(null);
@@ -129,6 +134,7 @@ export default function ProposeTransaction() {
         setSafeState(null);
         setJsonText('');
         setJsonError(null);
+        setIgnoredKeys([]);
         setFields(defaultSafeTxFieldValues());
         decoderCache.current.clear();
         const client = new SafeApiClient(network, (message) => {
@@ -166,6 +172,7 @@ export default function ProposeTransaction() {
 
   const onJsonChange = (text: string) => {
     setJsonText(text);
+    setIgnoredKeys([]);
     if (text.trim() === '') {
       setJsonError(null);
       setFields({ ...defaultSafeTxFieldValues(), nonce: recommendedText });
@@ -177,9 +184,29 @@ export default function ProposeTransaction() {
       return;
     }
     setJsonError(null);
-    // A paste has every key, or readSafeTxJson rejects it. Nothing is filled
-    // in for a pasted transaction: not a default, not the recommended nonce.
+    setIgnoredKeys(read.ignoredKeys);
+    // A paste has every required key, or readSafeTxJson rejects it. Nothing is
+    // filled in for a pasted transaction: not a default, not the recommended
+    // nonce. A paste without a nonce leaves the nonce empty.
     setFields(read.values);
+  };
+
+  // Read a dropped file on this device with FileReader. Nothing is uploaded.
+  // A file whose name does not end in .json is rejected. The text of a .json
+  // file goes into the box and is read exactly as a paste, so a parse error
+  // shows as it would for a paste of the same text.
+  const onJsonFileDrop = (file: File) => {
+    setDropError(null);
+    if (!file.name.toLowerCase().endsWith('.json')) {
+      setDropError('The file is not a .json file.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      onJsonChange(typeof reader.result === 'string' ? reader.result : '');
+    };
+    reader.onerror = () => setDropError('The file could not be read.');
+    reader.readAsText(file);
   };
 
   const onFieldChange = (field: SafeTxField, value: string) => {
@@ -188,6 +215,7 @@ export default function ProposeTransaction() {
     // The fields are the source now. Rewrite the JSON from them, in Safe's
     // format, so the two never disagree.
     setJsonError(null);
+    setIgnoredKeys([]);
     setJsonText(formatSafeTxJson(next));
   };
 
@@ -234,17 +262,17 @@ export default function ProposeTransaction() {
           }
         }
         if (cancelled) return;
-        setAnalyzed(
-          analyzeTransaction({
-            network,
-            chainId,
-            safeAddress: address,
-            version: safeState.version,
-            transaction: fieldsForAnalysis,
-            dataDecoded,
-            apiDecoderFailed,
-          })
-        );
+        const result = await analyzeTransaction({
+          network,
+          chainId,
+          safeAddress: address,
+          version: safeState.version,
+          transaction: fieldsForAnalysis,
+          dataDecoded,
+          apiDecoderFailed,
+        });
+        if (cancelled) return;
+        setAnalyzed(result);
       } catch (err) {
         if (!cancelled) setAnalysisError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -371,15 +399,39 @@ export default function ProposeTransaction() {
           <textarea
             id="propose-json"
             value={jsonText}
-            onChange={(e) => onJsonChange(e.target.value)}
-            placeholder="Paste the JSON tab from Safe's web app."
+            onChange={(e) => {
+              setDropError(null);
+              onJsonChange(e.target.value);
+            }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes('Files')) return;
+              e.preventDefault();
+              setJsonDragOver(true);
+            }}
+            onDragLeave={() => setJsonDragOver(false)}
+            onDrop={(e) => {
+              const file = e.dataTransfer.files[0];
+              if (!file) return;
+              e.preventDefault();
+              setJsonDragOver(false);
+              onJsonFileDrop(file);
+            }}
+            placeholder="Paste the JSON tab from Safe's web app, or drop a .json file here."
             rows={12}
             spellCheck={false}
             autoComplete="off"
             className={`w-full px-3 py-2 border rounded-lg font-mono text-xs break-all focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
-              jsonError ? 'border-red-500 bg-red-50' : 'border-gray-300'
+              jsonError ? 'border-red-500 bg-red-50' : jsonDragOver ? 'border-blue-500 bg-blue-50' : 'border-gray-300'
             }`}
           />
+          {dropError && (
+            <div className="mt-1 px-3 py-2 rounded border border-red-300 bg-red-50 text-sm text-red-800" role="alert">
+              {dropError}
+            </div>
+          )}
+          {!jsonError && ignoredKeys.length > 0 && (
+            <p className="mt-1 text-xs text-gray-600 break-all">Not used: {ignoredKeys.join(', ')}</p>
+          )}
         </div>
 
         {errors.length > 0 && (

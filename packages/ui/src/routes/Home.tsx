@@ -113,6 +113,34 @@ const PROTOCOL_DECODERS: ProtocolDecoder[] = [
     ],
     docsUrl: 'https://github.com/sky-ecosystem/diamond-pau',
   },
+  {
+    name: 'Morpho Bundler3 and GeneralAdapter1',
+    address: '0x6566194141eefa99Af43Bb5Aa71460Ca2Dc90245',
+    summary:
+      'Decodes a Bundler3 call and every step in it. A GeneralAdapter1 flash loan shows the steps that execute before the flash loan is repaid. An embedded Safe transaction shows its calls. The page shows its safeTxHash, to compare with the recorded Safe transaction at the nonce it executes at. GeneralAdapter1: 0x4A6c312ec70E8747a587EE860a0353cd42Be0aE0.',
+    signatureCount: 6,
+    functions: [
+      { group: 'Bundler3', names: 'multicall, reenter' },
+      { group: 'GeneralAdapter1', names: 'morphoFlashLoan, erc20Transfer, erc20TransferFrom' },
+      { group: 'Embedded Safe transaction', names: 'execTransaction' },
+    ],
+    docsUrl: 'https://github.com/morpho-org/bundler3',
+  },
+  {
+    name: '1inch AggregationRouterV6 limit orders',
+    address: '0x111111125421cA6dc452d289314280a0f8842A65',
+    summary:
+      'Decodes a limit-order fill: the most the sender gives or receives and the rate it accepts, the signer, the expiry, the allowed taker and any order flag that is set. The tool recovers the signer from the order signature. The renderer shows the address-book result of the signer.',
+    signatureCount: 2,
+    functions: [{ group: 'Fills', names: 'fillOrder, fillContractOrder' }],
+  },
+  {
+    name: 'Sky Protocol: UsdsPsmWrapper',
+    address: '0xA188EEC8F81263234dA3622A406892F3D630f98c',
+    summary: 'Decodes a sale of USDC for USDS, or a purchase of USDC with USDS, at the Sky Peg Stability Module.',
+    signatureCount: 2,
+    functions: [{ group: 'PSM', names: 'sellGem, buyGem' }],
+  },
 ];
 
 function DecoderCard({ decoder }: { decoder: ProtocolDecoder }) {

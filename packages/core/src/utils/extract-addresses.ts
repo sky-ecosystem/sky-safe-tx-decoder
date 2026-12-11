@@ -103,10 +103,13 @@ export function extractAddressesFromDecodedTransaction(
 ): Address[] {
   if (!decoded) return []
   const out: Address[] = [...extractAddressesFromDecodedFunction(decoded.main)]
-  if (decoded.nested) {
-    for (const fn of decoded.nested) {
-      out.push(...extractAddressesFromDecodedFunction(fn))
-    }
+  // Nested calls, and the calls they make (`children`), at any depth. A call
+  // tree's targets count as well as its address parameters.
+  const visit = (fn: DecodedFunction): void => {
+    out.push(...extractAddressesFromDecodedFunction(fn))
+    pushIfAddress(out, fn.target)
+    for (const child of fn.children ?? []) visit(child)
   }
+  for (const fn of decoded.nested ?? []) visit(fn)
   return out
 }

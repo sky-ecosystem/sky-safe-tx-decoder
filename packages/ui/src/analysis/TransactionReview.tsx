@@ -27,12 +27,18 @@ import {
   type SourcifyDecodeResult,
   type DecodedFunction,
   type PauVerification,
+  type EmbeddedSafeTransactionReview,
+  treeFindings,
+  flattenTree,
+  hasOwnFinding,
+  callLocation,
+  getAddressTags,
 } from '@shield3/sky-safe-core';
 import { AddressHighlighter } from '../components/AddressHighlighter';
 import { Address } from '../components/Address';
 import { ParamValue } from '../components/ParamValue';
 import { WeiValue } from '../components/WeiValue';
-import { HashHex } from '../components/HashHex';
+import { HashCaseProvider, HashCaseToggle, HashField, useHashCase } from '../components/HashHex';
 import { NestedSafeHashes } from '../components/NestedSafeHashes';
 import { useAddressBook } from '../address-book/AddressBookContext';
 import { useAddressTagsVersion } from '../address-book/useAddressTagsVersion';
@@ -126,51 +132,229 @@ function NestedCallList({ calls }: { calls: DecodedFunction[] }) {
       <p className="font-semibold mb-3">Nested Calls ({calls.length}):</p>
       <div className="space-y-3">
         {calls.map((call, idx) => (
-          <div key={idx} className="bg-gray-50 rounded-lg p-4 border">
-            <div className="flex items-start gap-2 mb-2">
-              <span className="text-xs font-semibold text-purple-600 bg-purple-100 px-2 py-1 rounded">
-                Call {idx + 1}
-              </span>
-              <div className="flex-1">
-                <p className="font-semibold">{call.name}</p>
-                <p className="text-xs font-mono text-gray-500 break-all">{call.signature}</p>
-              </div>
-            </div>
-            {call.explanation && (
-              <div className="text-sm text-gray-600 mb-2 whitespace-pre-wrap break-words">
-                <AddressHighlighter text={call.explanation} />
-              </div>
-            )}
-            {call.parameters.length > 0 && (
-              <div className="space-y-2 mt-3">
-                {call.parameters.map((param, i) => (
-                  <div key={i} className="text-sm">
-                    <span className="font-semibold">{param.name}</span>
-                    <span className="text-gray-500"> ({param.type})</span>
-                    <div className="text-xs bg-white p-2 rounded border mt-1 break-all">
-                      <ParamValue type={param.type} value={toDisplayValue(param.value)} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-            {/* This call's own bytes, next to the decoding of those same bytes.
-                Behind a disclosure because a signer reads the decoding first
-                and the hex only to check it — never shortened, and never
-                summarised. */}
-            {call.rawCalldata && (
-              <details className="mt-3 text-xs">
-                <summary className="cursor-pointer text-gray-600 hover:underline">
-                  Raw calldata
-                </summary>
-                <div className="mt-1 bg-white p-2 rounded border font-mono break-all text-gray-700">
-                  {call.rawCalldata}
-                </div>
-              </details>
-            )}
-          </div>
+          <NestedCallCard key={idx} call={call} label={call.location ?? `Call ${idx + 1}`} />
         ))}
       </div>
+    </div>
+  );
+}
+
+/**
+ * One decoded call, and the calls it makes.
+ *
+ * By default: the card's short label, what the call does in plain
+ * sentences, its labeled rows, its hashes on their own lines and its
+ * warnings. The signature, the detail rows, the envelope fields, the raw
+ * parameters and the raw calldata are under Details. A call without a plain
+ * title (for example a PAU Controller call) keeps its original layout.
+ */
+/**
+ * The address in a "Signed by" row. Without an address-book label, it says so
+ * next to the address. Other rows keep the shared Address behaviour.
+ */
+function SignerAddress({ address }: { address: string }) {
+  useAddressTagsVersion();
+  const inBook = getAddressTags(address as `0x${string}`).some((tag) => tag.source === 'address-book');
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <Address address={address} />
+      {!inBook && <span className="text-xs font-semibold text-amber-900 bg-amber-100 px-1 rounded">Not in your address book</span>}
+    </span>
+  );
+}
+
+function NestedCallCard({ call, label }: { call: DecodedFunction; label: string }) {
+  const children = call.children ?? [];
+  const plain = call.title !== undefined;
+  const ownWarnings = call.warnings ?? [];
+  // A rating shows only with a finding: a warning or failed check on this
+  // call, or on a call inside it. A risk level alone does not show.
+  const ownFinding = hasOwnFinding(call);
+  const childFinding = flattenTree(children).some(hasOwnFinding);
+  const rated = (call.riskLevel === 'high' || call.riskLevel === 'medium') && (ownFinding || childFinding);
+  return (
+    <div className={`rounded-lg p-4 border ${rated && call.riskLevel === 'high' ? 'bg-red-50 border-red-300' : 'bg-gray-50'}`}>
+      <div className="flex items-start gap-2 mb-2">
+        <span className="text-xs font-semibold text-purple-700 bg-purple-100 px-2 py-1 rounded">{label}</span>
+        <div className="flex-1 min-w-0">
+          {plain ? (
+            <p className="font-semibold break-words">
+              <AddressHighlighter text={call.title!} />
+            </p>
+          ) : (
+            <>
+              <p className="font-semibold">{call.name}</p>
+              <p className="text-xs font-mono text-gray-500 break-all">{call.signature}</p>
+            </>
+          )}
+        </div>
+        {plain && rated && (
+          <span
+            className={`text-xs font-semibold px-2 py-0.5 rounded whitespace-nowrap ${
+              call.riskLevel === 'high' ? 'bg-red-100 text-red-800' : 'bg-yellow-100 text-yellow-800'
+            }`}
+          >
+            {call.riskLevel}
+            {ownWarnings.length > 0
+              ? ` · ${ownWarnings.length} warning${ownWarnings.length === 1 ? '' : 's'} below`
+              : ' · from a call inside'}
+          </span>
+        )}
+      </div>
+      {plain && call.target && (
+        <div className="text-xs mb-2 break-all">
+          <span className="text-gray-600 font-medium">Contract: </span>
+          <Address address={call.target} />
+        </div>
+      )}
+      {plain && call.rows && call.rows.length > 0 && (
+        <table className="text-sm mb-2">
+          <tbody>
+            {call.rows.map((row, i) => (
+              <tr key={i} className="align-top">
+                <td className="pr-3 py-0.5 text-gray-600 whitespace-nowrap">{row.label}</td>
+                <td className="py-0.5 break-all">
+                  {/^0x[0-9a-fA-F]{40}$/.test(row.value) ? (
+                    row.label === 'Signed by' ? (
+                      <SignerAddress address={row.value} />
+                    ) : (
+                      <Address address={row.value} />
+                    )
+                  ) : (
+                    <AddressHighlighter text={row.value} />
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {plain && (call.hashes ?? []).map((hash, i) => (
+        <div key={i} className="mb-2">
+          <HashField label={hash.label} value={hash.value} />
+        </div>
+      ))}
+      {!plain && call.explanation && (
+        <div className="text-sm text-gray-600 mb-2 whitespace-pre-wrap break-words">
+          <AddressHighlighter text={call.explanation} />
+        </div>
+      )}
+      {!plain && call.parameters.length > 0 && (
+        <div className="space-y-2 mt-3">
+          {call.parameters.map((param, i) => (
+            <div key={i} className="text-sm">
+              <span className="font-semibold">{param.name}</span>
+              <span className="text-gray-500"> ({param.type})</span>
+              <div className="text-xs bg-white p-2 rounded border mt-1 break-all">
+                <ParamValue type={param.type} value={toDisplayValue(param.value)} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {ownWarnings.length > 0 && (
+        <div
+          className={`mt-2 rounded p-2 space-y-1 border ${
+            call.riskLevel === 'high' ? 'bg-red-50 border-red-200' : 'bg-yellow-50 border-yellow-200'
+          }`}
+        >
+          {ownWarnings.map((warning, i) => (
+            <p key={i} className={`text-sm break-words ${call.riskLevel === 'high' ? 'text-red-900' : 'text-yellow-900'}`}>
+              <AddressHighlighter text={warning} />
+            </p>
+          ))}
+        </div>
+      )}
+      {plain ? (
+        <details className="mt-2 text-xs">
+          <summary className="cursor-pointer text-gray-600 hover:underline">Details</summary>
+          <div className="mt-2 space-y-2">
+            <p className="font-mono break-all text-gray-600">{call.signature}</p>
+            {(call.detailRows ?? []).map((row, i) => (
+              <p key={`row-${i}`} className="break-all">
+                <span className="text-gray-600">{row.label}:</span>{' '}
+                {/^0x[0-9a-fA-F]{40}$/.test(row.value) ? <Address address={row.value} /> : <AddressHighlighter text={row.value} />}
+              </p>
+            ))}
+            {(call.callFields ?? []).map((field, i) => (
+              <p key={i} className="break-all">
+                <span className="text-gray-600">{field.name}</span> ({field.type}): <span className="font-mono">{String(field.value)}</span>
+              </p>
+            ))}
+            {/* The title and rows state what the explanation says. The details
+                keep the signature, the fields and the raw values. */}
+            {call.parameters.map((param, i) => (
+              <div key={i}>
+                <span className="font-semibold">{param.name}</span>
+                <span className="text-gray-500"> ({param.type})</span>
+                <div className="bg-white p-2 rounded border mt-1 break-all">
+                  <ParamValue type={param.type} value={toDisplayValue(param.value)} />
+                </div>
+              </div>
+            ))}
+            {call.rawCalldata && (
+              <div>
+                <p className="text-gray-600">Raw calldata</p>
+                <div className="mt-1 bg-white p-2 rounded border font-mono break-all text-gray-700">{call.rawCalldata}</div>
+              </div>
+            )}
+          </div>
+        </details>
+      ) : (
+        call.rawCalldata && (
+          <details className="mt-3 text-xs">
+            <summary className="cursor-pointer text-gray-600 hover:underline">Raw calldata</summary>
+            <div className="mt-1 bg-white p-2 rounded border font-mono break-all text-gray-700">{call.rawCalldata}</div>
+          </details>
+        )
+      )}
+      {children.length > 0 && (
+        <div className="mt-3 pl-3 border-l-2 border-purple-200 space-y-3">
+          {children.map((child, i) => (
+            <NestedCallCard key={i} call={child} label={child.location ?? `Call ${i + 1}`} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What a signer checks first: the embedded Safe transaction's hash and nonce,
+ * with the paste-to-match field.
+ */
+function ReviewSummary({ analyzed }: { analyzed: AnalyzedTransaction }) {
+  const { embedded } = analyzed;
+  if (embedded.length === 0) return null;
+  return (
+    <div className="space-y-4">
+      {embedded.map((item, i) => (
+        <EmbeddedTransactionBlock key={i} item={item} />
+      ))}
+    </div>
+  );
+}
+
+
+/**
+ * The embedded Safe transaction: its safeTxHash at the nonce it runs at, and
+ * a field where the signer pastes the hash they signed for it. The first
+ * thing on the page.
+ */
+function EmbeddedTransactionBlock({ item }: { item: EmbeddedSafeTransactionReview }) {
+  return (
+    <div className="border-4 border-blue-600 rounded-lg p-5 bg-blue-50 space-y-3">
+      <h3 className="text-xl font-bold">Embedded Safe transaction</h3>
+      <p className="text-sm">The Safe transaction under review contains an embedded Safe transaction.</p>
+      {item.hashes ? (
+        <HashField
+          label="safeTxHash of the embedded Safe transaction"
+          value={item.hashes.safeTxHash}
+          note={`Compare the hash with the recorded safeTxHash of the Safe transaction at nonce ${item.nonce}.`}
+        />
+      ) : (
+        <p className="text-sm text-red-800">The tool does not support this Safe version for hashing. Compute the hash another way before signing.</p>
+      )}
     </div>
   );
 }
@@ -313,7 +497,7 @@ function ForwardedCallNotice({
       {calls.map((call, i) => (
         <div key={i} className="bg-amber-50 rounded p-3 border-2 border-amber-400">
           <p className="font-semibold text-amber-900 mb-1">
-            Not decoded: the call in {call.path}
+            Not decoded: the call forwarded in the argument {call.path}
           </p>
           <p className="text-xs text-amber-800 mb-3">
             This decoding covers the outer call only. Verify the forwarded calldata independently before signing.
@@ -470,9 +654,37 @@ function SourcifyDecodedView({
  * `proposal`: nothing to compare with yet. The person compares the computed
  * safeTxHash with Safe's Hashes tab and with the hardware wallet.
  */
+/**
+ * Findings to review: decoded calls with a finding of their own, anywhere in
+ * a tree, by level.
+ */
+function collectReviewWarnings(analyzed: AnalyzedTransaction): { high: string[]; medium: string[] } {
+  const high: string[] = [];
+  const medium: string[] = [];
+  const line = (node: DecodedFunction, batch: string) =>
+    `${node.location || batch ? callLocation(node, batch || undefined) : 'Safe transaction'}: ${node.title ?? node.name}`;
+  const visit = (decoded: { main: DecodedFunction; nested?: DecodedFunction[] } | null | undefined, prefix: string) => {
+    const findings = treeFindings(decoded);
+    high.push(...findings.high.map((node) => line(node, prefix)));
+    medium.push(...findings.medium.map((node) => line(node, prefix)));
+  };
+  visit(analyzed.customDecoded, '');
+  analyzed.multiSendTxs?.forEach((item, i) => visit(item.decoded, `Call ${i + 1}`));
+  return { high, medium };
+}
+
 export type HashCheck = { kind: 'queued'; apiSafeTxHash: string } | { kind: 'proposal' };
 
-export function TransactionReview({
+/** The review, with one hash case shared by every hash on it. */
+export function TransactionReview(props: Parameters<typeof TransactionReviewBody>[0]) {
+  return (
+    <HashCaseProvider>
+      <TransactionReviewBody {...props} />
+    </HashCaseProvider>
+  );
+}
+
+function TransactionReviewBody({
   analyzed,
   hashCheck,
   beforeHashes,
@@ -550,7 +762,7 @@ export function TransactionReview({
   }>({ txKey: null, results: {}, pending: {} });
   const [viewMode, setViewMode] = useState<'decoded' | 'raw'>('decoded');
   // Hash display case — default uppercase to match Ledger and similar devices.
-  const [hashUppercase, setHashUppercase] = useState(true);
+  const hashUppercase = useHashCase().uppercase;
 
   // Re-run security analysis whenever the transaction OR address book changes.
   // Keeping this separate from the fetch means loading/clearing the book while
@@ -729,6 +941,7 @@ export function TransactionReview({
   }, [analyzed, transaction, multiSendTxs, network]);
 
   const security = securityState.txKey === analyzed ? securityState.result : null;
+  const reviewWarnings = collectReviewWarnings(analyzed);
   // Queued page only: the computed hash against the one the Safe API reported.
   // Proposer mode has nothing to compare with until the transaction exists.
   const hashesMatch = hashCheck.kind === 'queued' && hashes.safeTxHash === hashCheck.apiSafeTxHash;
@@ -760,6 +973,9 @@ export function TransactionReview({
 
   return (
     <>
+      {/* What a signer checks first: the embedded transaction's hash. */}
+      <ReviewSummary analyzed={analyzed} />
+
       {/* STEP 1: Security Warnings - MOST IMPORTANT */}
       {hasRisks && (
         <div
@@ -873,6 +1089,54 @@ export function TransactionReview({
           </div>
         </div>
       )}
+
+      {/* Warnings to review: decoded calls rated medium or high, anywhere in
+          a tree. Neutral "not verified" states do not count. */}
+      {reviewWarnings.high.length > 0 ? (
+        <div className="border-2 border-red-600 bg-red-50 rounded-lg p-4">
+          <p className="font-bold text-red-900">
+            ✗ High risk: {reviewWarnings.high.length} problem{reviewWarnings.high.length === 1 ? '' : 's'} below. Do
+            not sign until each problem is resolved.
+          </p>
+          <ul className="text-sm text-red-900 mt-2 space-y-1">
+            {reviewWarnings.high.map((warning, i) => (
+              <li key={i} className="break-all">
+                • {warning}
+              </li>
+            ))}
+          </ul>
+          {reviewWarnings.medium.length > 0 && (
+            <>
+              <p className="font-semibold text-amber-900 mt-3">
+                {reviewWarnings.medium.length} other warning{reviewWarnings.medium.length === 1 ? '' : 's'} below. Review each warning before signing.
+              </p>
+              <ul className="text-sm text-amber-900 mt-1 space-y-1">
+                {reviewWarnings.medium.map((warning, i) => (
+                  <li key={i} className="break-all">
+                    • {warning}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      ) : (
+        reviewWarnings.medium.length > 0 && (
+          <div className="border-2 border-amber-500 bg-amber-50 rounded-lg p-4">
+            <p className="font-semibold text-amber-900">
+              {reviewWarnings.medium.length} warning{reviewWarnings.medium.length === 1 ? '' : 's'} below. Review each warning before signing.
+            </p>
+            <ul className="text-sm text-amber-900 mt-2 space-y-1">
+              {reviewWarnings.medium.map((warning, i) => (
+                <li key={i} className="break-all">
+                  • {warning}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      )}
+
 
       {/* STEP 2: Transaction Data - What are you signing? */}
       <div className="border-2 border-gray-300 rounded-lg overflow-hidden">
@@ -1002,8 +1266,14 @@ export function TransactionReview({
                 <PauDispatchMismatchBlock results={pauResults('top')} calldata={transaction.data ?? '0x'} />
               )}
 
+              {/* A call-tree decoding: the call and every call it makes, in
+                  plain words, with technical details behind a disclosure. */}
+              {customDecoded && customDecoded.main.title !== undefined && (
+                <NestedCallCard call={{ ...customDecoded.main, children: customDecoded.nested }} label="Safe transaction" />
+              )}
+
               {/* Enhanced Custom Decoder */}
-              {customDecoded && !pauRefused('top') && (
+              {customDecoded && customDecoded.main.title === undefined && !pauRefused('top') && (
                 <div className="space-y-4">
                   <PauDispatchBanner results={pauResults('top')} pending={pauPending('top')} />
                   <div className="bg-purple-50 rounded-lg p-4 border border-purple-200">
@@ -1105,7 +1375,7 @@ export function TransactionReview({
                             </span>
                           )}
                         </div>
-                        <p className="text-sm text-indigo-700">{multiSendTxs.length} transactions in this batch</p>
+                        <p className="text-sm text-indigo-700">The batch contains {multiSendTxs.length} call{multiSendTxs.length === 1 ? '' : 's'}.</p>
                         {multiSendVerification?.status === 'mismatch' && (
                           <p className="text-xs text-red-700 mt-2">⚠️ Warning: {multiSendVerification.error}</p>
                         )}
@@ -1133,14 +1403,20 @@ export function TransactionReview({
                                 <Address address={item.tx.to} />
                               </div>
                             </div>
-                            <div>
-                              <span className="text-gray-600 font-medium">Value:</span>{' '}
-                              <WeiValue value={item.tx.value} />
-                            </div>
-                            <div>
-                              <span className="text-gray-600 font-medium">Operation:</span>{' '}
-                              {item.tx.operation === 0 ? 'Call' : item.tx.operation === 1 ? 'DelegateCall' : 'Unknown'}
-                            </div>
+                            {/* Under a plain-words card, a value of 0 and a plain call
+                                carry nothing to act on. The card's details keep both. */}
+                            {(item.decoded?.main.title === undefined || String(item.tx.value) !== '0') && (
+                              <div>
+                                <span className="text-gray-600 font-medium">Value:</span>{' '}
+                                <WeiValue value={item.tx.value} />
+                              </div>
+                            )}
+                            {(item.decoded?.main.title === undefined || item.tx.operation !== 0) && (
+                              <div>
+                                <span className="text-gray-600 font-medium">Operation:</span>{' '}
+                                {item.tx.operation === 0 ? 'Call' : item.tx.operation === 1 ? 'DelegateCall' : 'Unknown'}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1153,8 +1429,30 @@ export function TransactionReview({
                         />
                       )}
 
+                      {/* A call-tree decoding of this entry, in plain words. */}
+                      {item.decoded && item.decoded.main.title !== undefined && (
+                        <div className="mt-3">
+                          <NestedCallCard
+                            call={{
+                              ...item.decoded.main,
+                              children: item.decoded.nested,
+                              // The entry header leaves out a zero value and a plain call. The details keep both.
+                              detailRows: [
+                                { label: 'Value', value: `${String(item.tx.value)} wei` },
+                                {
+                                  label: 'Operation',
+                                  value: item.tx.operation === 0 ? 'call' : item.tx.operation === 1 ? 'delegatecall' : String(item.tx.operation),
+                                },
+                                ...(item.decoded.main.detailRows ?? []),
+                              ],
+                            }}
+                            label={`Call ${idx + 1}`}
+                          />
+                        </div>
+                      )}
+
                       {/* Custom decoded data for nested transaction */}
-                      {item.decoded && !pauRefused(String(idx)) && (
+                      {item.decoded && item.decoded.main.title === undefined && !pauRefused(String(idx)) && (
                         <div className="mt-3 pt-3 border-t border-gray-300">
                           <PauDispatchBanner
                             results={pauResults(String(idx))}
@@ -1486,7 +1784,7 @@ export function TransactionReview({
             ) : (
               // Proposer mode states its one instruction here, once.
               <p className="text-sm text-blue-800">
-                Compare the safeTxHash with Safe&apos;s Hashes tab and your hardware wallet. If they differ, do not sign.
+                Compare the safeTxHash with Safe&apos;s Hashes tab and your hardware wallet. If the hashes differ, do not sign.
               </p>
             )}
           </div>
@@ -1504,49 +1802,16 @@ export function TransactionReview({
 
             <div className="space-y-4">
               <div className="flex justify-end">
-                <div className="inline-flex overflow-hidden rounded border border-gray-200 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setHashUppercase(true)}
-                    className={`px-2 py-0.5 ${hashUppercase ? 'bg-gray-100 text-gray-800' : 'text-gray-400 hover:text-gray-600'}`}
-                  >
-                    ABC
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHashUppercase(false)}
-                    className={`px-2 py-0.5 ${!hashUppercase ? 'bg-gray-100 text-gray-800' : 'text-gray-400 hover:text-gray-600'}`}
-                  >
-                    abc
-                  </button>
-                </div>
+                <HashCaseToggle />
               </div>
 
-              <div>
-                <p className="text-sm font-semibold text-gray-700 mb-2">Domain Hash:</p>
-                <div className="bg-gray-900 p-3 rounded-lg">
-                  <HashHex value={hashes.domainHash} uppercase={hashUppercase} className="text-sm" />
-                </div>
-                <p className="text-xs text-gray-500 mt-1">Unique per Safe. EIP-712 domain separator.</p>
-              </div>
-
-              <div>
-                <p className="text-sm font-semibold text-gray-700 mb-2">Message Hash:</p>
-                <div className="bg-gray-900 p-3 rounded-lg">
-                  <HashHex value={hashes.messageHash} uppercase={hashUppercase} className="text-sm" />
-                </div>
-                <p className="text-xs text-gray-500 mt-1">
-                  Unique per transaction. Often shown on Ledger Nano S and similar smaller devices.
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm font-semibold text-gray-700 mb-2">safeTxHash:</p>
-                <div className="bg-gray-900 p-3 rounded-lg">
-                  <HashHex value={hashes.safeTxHash} uppercase={hashUppercase} className="text-sm" />
-                </div>
-                <p className="text-xs text-gray-500 mt-1">Unique per transaction per Safe. Shown on some devices.</p>
-              </div>
+              <HashField label="Domain Hash:" value={hashes.domainHash} note="Unique per Safe. EIP-712 domain separator." />
+              <HashField
+                label="Message Hash:"
+                value={hashes.messageHash}
+                note="Unique per transaction. Often shown on Ledger Nano S and similar smaller devices."
+              />
+              <HashField label="safeTxHash:" value={hashes.safeTxHash} note="Unique per transaction per Safe. Shown on some devices." />
             </div>
 
             {/* An owner that is itself a Safe signs a different transaction —

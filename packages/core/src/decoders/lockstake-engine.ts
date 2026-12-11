@@ -9,6 +9,186 @@ import type { Address, Hex } from 'viem'
 import { decodeFunctionData, parseAbi } from 'viem'
 import type { CustomDecoder, DecodedFunction, DecodedTransactionData } from './types.js'
 import { checkReencode } from './sky-common.js'
+import { contractName, readableAmount } from './tree-common.js'
+
+const SKY: Address = '0x56072C95FAA701256059aa122697B133aDEd9279'
+
+/** The end of the hope warning. resolveHopeInBatch removes the warning it ends. */
+const HOPE_NOT_REMOVED = 'No later call in this batch removes the permission. Ask the proposer why before signing.'
+
+const HOPE_SIGNATURE = 'hope(address,uint256,address)'
+const NOPE_SIGNATURE = 'nope(address,uint256,address)'
+
+/** The permission a hope or nope node names: its LockstakeEngine address, owner, index and usr. */
+function permissionKey(to: string, node: DecodedFunction): string {
+  const value = (name: string) => String(node.parameters.find(p => p.name === name)?.value ?? '').toLowerCase()
+  return [to.toLowerCase(), value('owner'), value('index'), value('usr')].join(':')
+}
+
+/**
+ * Rate the hope calls of one MultiSend batch.
+ *
+ * A hope is high unless a later entry of the same batch is a nope on the same
+ * LockstakeEngine address with the same owner, index and usr. A failing entry
+ * reverts the whole batch, so the batch cannot skip that nope. A hope with
+ * that nope becomes a neutral fact, without a rating or a warning. Only the
+ * batch's own entries count: a nope inside a Bundler3 step does not, because
+ * a step with skipRevert can fail without a revert.
+ */
+export function resolveHopeInBatch(
+  entries: ReadonlyArray<{ to: string | undefined; node: DecodedFunction | null | undefined }>
+): void {
+  entries.forEach((entry, i) => {
+    const hope = entry.node
+    if (!hope || !entry.to || hope.signature !== HOPE_SIGNATURE) return
+    const key = permissionKey(entry.to, hope)
+    const removed = entries
+      .slice(i + 1)
+      .some(later => later.node?.signature === NOPE_SIGNATURE && later.to && permissionKey(later.to, later.node) === key)
+    if (!removed) return
+    const others = (hope.warnings ?? []).filter(w => !w.endsWith(HOPE_NOT_REMOVED))
+    hope.warnings = others
+    if (others.length === 0 && hope.trailingCalldata === undefined) hope.riskLevel = 'none'
+  })
+}
+
+/** The functions that hope grants, from the verified LockstakeEngine source. */
+const URN_FUNCTIONS = 'hope, nope, selectVoteDelegate, selectFarm, free, draw and getReward'
+const USDS: Address = '0xdC035D45d973E3EC169d2276DDab16f1e407384F'
+
+/**
+ * A plain title and rows for a signer, from the call's arguments. The title
+ * names "The sender" as its subject, and a row may hold "the sender". A
+ * caller that knows the account that calls the engine replaces both. Titles
+ * do not carry addresses. The addresses go in rows.
+ */
+function annotate(fn: DecodedFunction, functionName: string, args: readonly unknown[]): DecodedFunction {
+  const position = (index: unknown) => `LockstakeEngine position ${String(index)}`
+  const sky = (wad: bigint) => readableAmount('ethereum', SKY, wad)
+  const usds = (wad: bigint) => readableAmount('ethereum', USDS, wad)
+  switch (functionName) {
+    case 'lock': {
+      const [owner, index, wad] = args as [Address, bigint, bigint]
+      fn.title = `The sender locks ${sky(wad)} in ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'SKY from', value: 'the sender' },
+      ]
+      break
+    }
+    case 'free':
+    case 'freeNoFee': {
+      const [owner, index, to, wad] = args as [Address, bigint, Address, bigint]
+      fn.title = `The sender withdraws ${sky(wad)} from ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'Recipient', value: to },
+      ]
+      break
+    }
+    case 'draw': {
+      const [owner, index, to, wad] = args as [Address, bigint, Address, bigint]
+      fn.title = `The sender borrows ${usds(wad)} against ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'Recipient', value: to },
+      ]
+      break
+    }
+    case 'wipe': {
+      const [owner, index, wad] = args as [Address, bigint, bigint]
+      fn.title = `The sender repays ${usds(wad)} of the debt of ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'USDS from', value: 'the sender' },
+      ]
+      break
+    }
+    case 'wipeAll': {
+      const [owner, index] = args as [Address, bigint]
+      fn.title = `The sender repays the full debt of ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'USDS from', value: 'the sender' },
+      ]
+      break
+    }
+    case 'getReward': {
+      const [owner, index, farm, to] = args as [Address, bigint, Address, Address]
+      fn.title = `The sender claims the staking rewards of ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'Farm', value: farm },
+        { label: 'Recipient', value: to },
+      ]
+      break
+    }
+    case 'hope':
+    case 'nope': {
+      const [owner, index, usr] = args as [Address, bigint, Address]
+      const name = contractName(usr) ?? 'the address in the Authorized row'
+      fn.title =
+        functionName === 'hope'
+          ? `The sender gives ${name} permission to manage ${position(index)}.`
+          : `The sender removes the permission of ${name} to manage ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'Position', value: String(index) },
+        { label: 'Authorized', value: usr },
+      ]
+      // Read from LockstakeEngine.sol: these functions call _getAuthedUrn,
+      // which accepts the owner or an address with urnCan set by hope.
+      fn.detailRows = [
+        {
+          label: 'Permission',
+          value:
+            functionName === 'hope'
+              ? `With the permission, the authorized address can call ${URN_FUNCTIONS} on the position.`
+              : `Without the permission, the authorized address cannot call ${URN_FUNCTIONS} on the position, unless the address is the owner.`,
+        },
+      ]
+      break
+    }
+    case 'open': {
+      const [index] = args as [bigint]
+      fn.title = `The sender opens ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: 'the sender' },
+        { label: 'Position', value: String(index) },
+      ]
+      break
+    }
+    case 'selectVoteDelegate': {
+      const [owner, index, voteDelegate] = args as [Address, bigint, Address]
+      const none = /^0x0{40}$/i.test(voteDelegate)
+      fn.title = none
+        ? `The sender removes the vote delegate of ${position(index)}.`
+        : `The sender selects a vote delegate for ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'Position', value: String(index) },
+        { label: 'Vote delegate', value: none ? 'none' : voteDelegate },
+      ]
+      break
+    }
+    case 'selectFarm': {
+      const [owner, index, farm] = args as [Address, bigint, Address]
+      const none = /^0x0{40}$/i.test(farm)
+      fn.title = none
+        ? `The sender removes the staking farm of ${position(index)}.`
+        : `The sender selects a staking farm for ${position(index)}.`
+      fn.rows = [
+        { label: 'Owner', value: owner },
+        { label: 'Position', value: String(index) },
+        { label: 'Farm', value: none ? 'none' : farm },
+      ]
+      break
+    }
+    // Any other function gets no title. It renders with its explanation and
+    // parameters, as before.
+  }
+  return fn
+}
 
 /**
  * LockstakeEngine ABI (functions we support)
@@ -155,7 +335,7 @@ export class LockstakeEngineDecoder implements CustomDecoder {
         throw new Error(`No arguments found for function ${functionName}`)
       }
 
-      return applyReencodeCheck(this.decodeKnown(functionName, args), functionName, args, data)
+      return applyReencodeCheck(annotate(this.decodeKnown(functionName, args), functionName, args), functionName, args, data)
     } catch (error) {
       // Function not in our ABI - warn about it
       return {
@@ -367,7 +547,12 @@ export class LockstakeEngineDecoder implements CustomDecoder {
         { name: 'usr', type: 'address', value: usr },
       ],
       explanation: `Grant permission to ${usr} to manage urn #${index} owned by ${owner}. This allows the authorized address to perform operations like lock, free, draw, wipe, and change delegates/farms on behalf of the owner.`,
-      warnings: [`⚠️ Granting urn permissions allows ${usr} to control collateral and debt. Only authorize trusted addresses.`],
+      // High unless a later call in the same batch removes the permission.
+      // See resolveHopeInBatch.
+      warnings: [
+        `⚠️ The sender gives ${contractName(usr) ?? 'the address in the Authorized row'} permission to manage ` +
+          `LockstakeEngine position ${String(index)}. ${HOPE_NOT_REMOVED}`,
+      ],
       riskLevel: 'high',
     }
   }
