@@ -167,6 +167,7 @@ export function notDecodedNode(call: TreeCallInput, reason: string): DecodedFunc
     target: call.to,
     rawCalldata: call.data,
     path: call.path,
+    ...(call.location ? { location: call.location } : {}),
     callFields: call.callFields,
     riskLevel: 'high',
   }

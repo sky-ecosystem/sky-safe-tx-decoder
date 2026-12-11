@@ -456,6 +456,9 @@ export function decodeOneInchNode(call: TreeCallInput, ctx: TreeContext): Decode
     ...(mt.hasExtension ? [{ label: 'Extension', value: 'present. The maker defines extra logic for the fill.' }] : []),
     ...(mt.preInteraction ? [{ label: 'Pre-interaction', value: 'present. The 1inch router calls a maker contract before the transfers.' }] : []),
     ...(mt.postInteraction ? [{ label: 'Post-interaction', value: 'present. The 1inch router calls a maker contract after the transfers.' }] : []),
+    ...(mt.usePermit2 ? [{ label: 'Permit2', value: 'set. The 1inch router transfers the maker asset with Permit2.' }] : []),
+    ...(mt.unwrapWeth ? [{ label: 'Unwrap WETH', value: 'set. The maker receives ETH in place of WETH.' }] : []),
+    ...(mt.needCheckEpochManager ? [{ label: 'Epoch check', value: "set. The 1inch router checks the order's epoch for the maker." }] : []),
     ...(takerExtras.length > 0 ? [{ label: 'Fill options', value: takerExtras.join(', ') }] : []),
     ...highBitNotes.map(note => ({ label: 'Note', value: note })),
   ]

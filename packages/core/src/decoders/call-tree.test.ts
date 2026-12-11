@@ -169,6 +169,7 @@ describe('a flash-loan bundle', () => {
       'ethereum'
     )
     expect(node.children![0]!.name).toBe('not decoded')
+    expect(node.children![0]!.location).toBe('Step 1')
     expect(node.children![0]!.explanation).toContain('0x000000000000000000000000000000000000c0DE')
   })
 })
@@ -262,6 +263,9 @@ describe('a 1inch fill on its own', () => {
     ['Extension', 'present. The maker defines extra logic for the fill.', makerTraitsFor(SYNTHETIC_SAFE, FUTURE_EXPIRY, { extra: 1n << 249n })],
     ['Pre-interaction', 'present. The 1inch router calls a maker contract before the transfers.', makerTraitsFor(SYNTHETIC_SAFE, FUTURE_EXPIRY, { extra: 1n << 252n })],
     ['Post-interaction', 'present. The 1inch router calls a maker contract after the transfers.', makerTraitsFor(SYNTHETIC_SAFE, FUTURE_EXPIRY, { extra: 1n << 251n })],
+    ['Permit2', 'set. The 1inch router transfers the maker asset with Permit2.', makerTraitsFor(SYNTHETIC_SAFE, FUTURE_EXPIRY, { extra: 1n << 248n })],
+    ['Unwrap WETH', 'set. The maker receives ETH in place of WETH.', makerTraitsFor(SYNTHETIC_SAFE, FUTURE_EXPIRY, { extra: 1n << 247n })],
+    ['Epoch check', "set. The 1inch router checks the order's epoch for the maker.", makerTraitsFor(SYNTHETIC_SAFE, FUTURE_EXPIRY, { extra: 1n << 250n })],
   ])('states the flag "%s" as "%s", without a warning or risk', async (label, value, makerTraits) => {
     const fill = await decodeFill({ makerTraits })
     // A flag that is set shows by default. Partial and multiple fills show in the details.

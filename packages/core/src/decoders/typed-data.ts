@@ -25,8 +25,11 @@ export interface TypedDataFormat {
   label: string
   /** The role of the signer, for messages, for example "maker". */
   signerRole: string
-  /** The contract that checks the signature, as a sentence subject, for example "The 1inch router". */
-  verifier: string
+  /**
+   * What happens when the signature is not the signer's, as one sentence. For
+   * a 1inch order: the router checks the signature only on a first fill.
+   */
+  rejection: string
   domain: (context: { chainId: number; verifyingContract: Address }) => TypedDataDomain
   types: Record<string, ReadonlyArray<{ name: string; type: string }>>
   primaryType: string
@@ -50,7 +53,7 @@ registerTypedDataFormat({
   id: ONEINCH_ORDER_V6_FORMAT_ID,
   label: '1inch limit order',
   signerRole: 'maker',
-  verifier: 'The 1inch router',
+  rejection: 'The 1inch router rejects a first fill of this order.',
   domain: ({ chainId, verifyingContract }) => ({ name: '1inch Aggregation Router', version: '6', chainId, verifyingContract }),
   types: {
     Order: [
@@ -173,7 +176,7 @@ function applyResult(node: DecodedFunction, format: TypedDataFormat, claim: Type
         { label: `${capitalize(format.signerRole)} in the order`, value: claim.claimedSigner },
         {
           label: 'Signature',
-          value: `The signer is not the ${format.signerRole} of the ${format.label}. ${format.verifier} rejects the fill.`,
+          value: `The signer is not the ${format.signerRole} of the ${format.label}. ${format.rejection}`,
         }
       )
     }
@@ -191,7 +194,7 @@ function applyResult(node: DecodedFunction, format: TypedDataFormat, claim: Type
   } else {
     signer.push({
       label: 'Signed by',
-      value: `The signature does not recover to an address. ${format.verifier} rejects the fill.`,
+      value: `The signature does not recover to an address. ${format.rejection}`,
     })
   }
   node.rows = [...signer, ...(node.rows ?? [])]

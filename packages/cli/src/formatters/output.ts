@@ -448,6 +448,10 @@ function printTreeNode(func: DecodedFunction, depth: number): void {
     const marked = warning.startsWith('⚠️') ? warning : `⚠️  ${warning}`;
     console.log(`${pad}  ${func.riskLevel === 'high' ? chalk.red(marked) : chalk.yellow(marked)}`);
   }
+  // A call that is not decoded shows its raw calldata by default: its warning
+  // asks the signer to verify that calldata.
+  const notDecoded = func.name === 'not decoded';
+  if (notDecoded && func.rawCalldata) console.log(`${pad}  ${chalk.dim('Raw calldata:')} ${chalk.gray(func.rawCalldata)}`);
   if (showDetails) {
     console.log(`${pad}  ${chalk.dim('Details')}`);
     console.log(`${pad}    ${chalk.dim('Function:')} ${func.signature}`);
@@ -464,7 +468,7 @@ function printTreeNode(func: DecodedFunction, depth: number): void {
         console.log(`${pad}    ${chalk.dim(param.name)} (${chalk.dim(param.type)}): ${String(param.value)}`);
       }
     }
-    if (func.rawCalldata) console.log(`${pad}    ${chalk.dim('Raw calldata:')} ${chalk.gray(func.rawCalldata)}`);
+    if (func.rawCalldata && !notDecoded) console.log(`${pad}    ${chalk.dim('Raw calldata:')} ${chalk.gray(func.rawCalldata)}`);
   }
   for (const child of func.children ?? []) printTreeNode(child, depth + 1);
 }

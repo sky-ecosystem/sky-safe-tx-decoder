@@ -61,7 +61,7 @@ describe('typed-data signatures', () => {
     expect(node.rows![0]).toEqual({ label: 'Signed by', value: other })
     expect(node.rows!.find(r => r.label === 'Maker in the order')!.value).toBe(MAKER)
     const item = node.rows!.find(r => r.label === 'Signature')!
-    expect(item.value).toBe('The signer is not the maker of the 1inch limit order. The 1inch router rejects the fill.')
+    expect(item.value).toBe('The signer is not the maker of the 1inch limit order. The 1inch router rejects a first fill of this order.')
     expect(node.riskLevel).not.toBe('high')
   })
 
