@@ -398,31 +398,33 @@ export function decodeOneInchNode(call: TreeCallInput, ctx: TreeContext): Decode
   // not carry addresses. The addresses go in rows. Facts a signer does not act
   // on go in the details.
   const actor = actorName(ctx)
-  const givenAsset = tt.isMakingAmount ? takerAsset : makerAsset
-  const exact = titleAmount(ctx.network, tt.isMakingAmount ? makerAsset : takerAsset, amount)
-  const limit = titleAmount(ctx.network, givenAsset, tt.threshold)
-  const limitSymbol = knownToken(ctx.network, givenAsset) ? tokenName(ctx.network, givenAsset) : 'the token'
+  // The router caps the fill at the order's remaining amount, and checks the
+  // threshold as a rate per `amount` (OrderMixin._fill). So `amount` is an
+  // upper bound and the threshold is a rate, never an exact amount.
+  const amountAsset = tt.isMakingAmount ? makerAsset : takerAsset
+  const limitAsset = tt.isMakingAmount ? takerAsset : makerAsset
+  const amountText = titleAmount(ctx.network, amountAsset, amount)
+  const limitText = titleAmount(ctx.network, limitAsset, tt.threshold)
   const subject = actor === 'The sender' ? 'the sender' : actor === 'The Safe' ? 'the Safe' : actor
   if (tt.isMakingAmount) {
     node.title =
-      `${actor} fills a 1inch limit order. ${actor} receives exactly ${exact}` +
-      (tt.threshold === 0n
-        ? `. The call does not set a maximum for the ${limitSymbol} that ${subject} gives.`
-        : ` and gives at most ${limit}.`)
+      `${actor} fills a 1inch limit order. ${actor} receives at most ${amountText}` +
+      (tt.threshold === 0n ? '. The call does not set a maximum rate.' : ` and gives at most ${limitText} per ${amountText}.`)
   } else {
     node.title =
-      `${actor} fills a 1inch limit order. ${actor} gives exactly ${exact}` +
-      (tt.threshold === 0n
-        ? `. The call does not set a minimum for the ${limitSymbol} that ${subject} receives.`
-        : ` and receives at least ${limit}.`)
+      `${actor} fills a 1inch limit order. ${actor} gives at most ${amountText}` +
+      (tt.threshold === 0n ? '. The call does not set a minimum rate.' : ` and receives at least ${limitText} per ${amountText}.`)
   }
-  const exactRow = {
-    label: tt.isMakingAmount ? `${actor} receives exactly` : `${actor} gives exactly`,
-    value: readableAmount(ctx.network, tt.isMakingAmount ? makerAsset : takerAsset, amount),
+  const amountRow = {
+    label: tt.isMakingAmount ? `${actor} receives at most` : `${actor} gives at most`,
+    value: readableAmount(ctx.network, amountAsset, amount),
   }
-  const limitRow = {
-    label: tt.isMakingAmount ? `${actor} gives at most` : `${actor} receives at least`,
-    value: tt.threshold === 0n ? 'no limit' : readableAmount(ctx.network, givenAsset, tt.threshold),
+  const rateRow = {
+    label: tt.isMakingAmount ? 'Maximum rate' : 'Minimum rate',
+    value:
+      tt.threshold === 0n
+        ? 'none'
+        : `${readableAmount(ctx.network, limitAsset, tt.threshold)} per ${readableAmount(ctx.network, amountAsset, amount)}`,
   }
   const now = BigInt(Math.floor(Date.now() / 1000))
   const expired = mt.expiration !== 0n && mt.expiration < now
@@ -446,8 +448,8 @@ export function decodeOneInchNode(call: TreeCallInput, ctx: TreeContext): Decode
   const receiverSymbol = knownToken(ctx.network, takerAsset) ? tokenName(ctx.network, takerAsset) : 'Taker asset'
   node.rows = [
     ...senderRows(ctx),
-    exactRow,
-    limitRow,
+    amountRow,
+    rateRow,
     { label: 'Expires', value: expires },
     ...allowedTaker,
     ...(order.receiver !== 0n ? [{ label: `${receiverSymbol} recipient`, value: receiver }] : []),

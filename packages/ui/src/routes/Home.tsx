@@ -130,7 +130,7 @@ const PROTOCOL_DECODERS: ProtocolDecoder[] = [
     name: '1inch AggregationRouterV6 limit orders',
     address: '0x111111125421cA6dc452d289314280a0f8842A65',
     summary:
-      'Decodes a limit-order fill: what the sender gives exactly and receives at least, the signer, the expiry, the allowed taker and any order flag that is set. The tool recovers the signer from the order signature. The renderer shows the address-book result of the signer.',
+      'Decodes a limit-order fill: the most the sender gives or receives and the rate it accepts, the signer, the expiry, the allowed taker and any order flag that is set. The tool recovers the signer from the order signature. The renderer shows the address-book result of the signer.',
     signatureCount: 2,
     functions: [{ group: 'Fills', names: 'fillOrder, fillContractOrder' }],
   },

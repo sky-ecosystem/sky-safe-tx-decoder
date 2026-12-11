@@ -238,10 +238,12 @@ describe('a 1inch fill on its own', () => {
   it('decodes the order in plain words, with the Safe as the taker', async () => {
     const fill = await decodeFill()
     expect(fill.name).toBe('fillOrder')
-    expect(fill.title).toBe('The Safe fills a 1inch limit order. The Safe gives exactly 250,500 DAI and receives at least 250,000 USDC.')
+    expect(fill.title).toBe(
+      'The Safe fills a 1inch limit order. The Safe gives at most 250,500 DAI and receives at least 250,000 USDC per 250,500 DAI.'
+    )
     expect(fill.rows).toEqual([
-      { label: 'The Safe gives exactly', value: '250,500 DAI' },
-      { label: 'The Safe receives at least', value: '250,000 USDC' },
+      { label: 'The Safe gives at most', value: '250,500 DAI' },
+      { label: 'Minimum rate', value: '250,000 USDC per 250,500 DAI' },
       { label: 'Expires', value: '1 Jan 2030, 00:00 UTC' },
       { label: 'Allowed taker', value: SYNTHETIC_SAFE },
     ])
@@ -591,5 +593,15 @@ describe('a LockstakeEngine multicall that opens, locks, delegates and stakes', 
     expect(delegate.title).toBe('The Safe removes the vote delegate of LockstakeEngine position 7.')
     const farm = decode(LOCKSTAKE, encodeFunctionData({ abi: ABI, functionName: 'selectFarm', args: [SYNTHETIC_SAFE, 7n, zero, 0] })).main
     expect(farm.title).toBe('The Safe removes the staking farm of LockstakeEngine position 7.')
+  })
+})
+
+describe('a 1inch fill by making amount', () => {
+  it('states an upper bound and a maximum rate', async () => {
+    // takerTraits bit 255 set: amount is the making amount. The threshold is the
+    // maximum taking amount per that making amount.
+    const fill = await decodeFill({ takerTraits: (1n << 255n) | (251_000n * 10n ** 18n) })
+    expect(fill.title).toMatch(/^The Safe fills a 1inch limit order\. The Safe receives at most .+ USDC and gives at most 251,000 DAI per .+ USDC\.$/)
+    expect(fill.rows!.map(row => row.label)).toEqual(['The Safe receives at most', 'Maximum rate', 'Expires', 'Allowed taker'])
   })
 })
