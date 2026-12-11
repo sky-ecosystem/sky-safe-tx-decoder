@@ -28,6 +28,66 @@ import { adaptQueueTransaction, assertTransactionMatches } from './queue-service
 export { SafeApiError }
 
 /**
+ * The Safe API key, when one is set. Held in memory only, in this module.
+ *
+ * The CLI sets it from the SAFE_API_KEY environment variable. The web UI sets
+ * it from Settings. With a key, every request to https://api.safe.global (the
+ * Safe Transaction Service, the Safe Queue Service and the Safe Decoder
+ * Service) sends `Authorization: Bearer <key>`. Without one, requests go out
+ * unchanged.
+ *
+ * The key never appears in a URL, a log line or an error message. Errors name
+ * the status and say whether a key was set, never the key.
+ */
+let safeApiKey: string | null = null
+
+/**
+ * Set or clear the Safe API key. Whitespace around it is trimmed. An empty key
+ * clears it.
+ *
+ * @throws {SafeApiError} when the key holds a character outside visible ASCII
+ *   (0x21 to 0x7E), for example a line break. The key stays unchanged. The
+ *   message does not quote the key.
+ */
+export function setSafeApiKey(key: string | null | undefined): void {
+  const trimmed = (key ?? '').trim()
+  if (!/^[\x21-\x7e]*$/.test(trimmed)) {
+    throw new SafeApiError(
+      'The Safe API key holds a character that is not visible ASCII, such as a space or a line break. Check the key.'
+    )
+  }
+  safeApiKey = trimmed === '' ? null : trimmed
+}
+
+/** Whether a Safe API key is set. The key itself is not exposed. */
+export function hasSafeApiKey(): boolean {
+  return safeApiKey !== null
+}
+
+const SAFE_API_ORIGIN = 'https://api.safe.global'
+
+/** Request init with the Authorization header added, for a Safe API URL only. */
+function withSafeApiKey(url: string, init: RequestInit = {}): RequestInit {
+  if (!safeApiKey) return init
+  let origin: string
+  try {
+    origin = new URL(url).origin
+  } catch {
+    return init
+  }
+  if (origin !== SAFE_API_ORIGIN) return init
+  // setSafeApiKey admits only visible ASCII, so this does not throw. If it
+  // does, the error is replaced: an engine message can quote the header value.
+  try {
+    const headers = new Headers(init.headers)
+    headers.set('Authorization', `Bearer ${safeApiKey}`)
+    return { ...init, headers }
+  } catch {
+    throw new SafeApiError('The Safe API key cannot be sent as an HTTP header. Check the key.')
+  }
+}
+
+/**
  * Outcome of a data decoder call. See `SafeApiClient.decodeData`.
  *
  * `decoded` may hold the service's `fallback` sentinel, which callers treat as
@@ -64,6 +124,7 @@ async function retryWithBackoff<T>(
       // Check if it's a rate limit error (429)
       const isRateLimit =
         error instanceof SafeApiError &&
+        error.retryable &&
         (error.statusCode === 429 ||
           error.message.toLowerCase().includes('rate limit'))
 
@@ -115,6 +176,48 @@ async function describeFailure(response: Response): Promise<string> {
 }
 
 /**
+ * The error for a non-2xx Safe API answer.
+ *
+ * - 401 or 403: the Safe API rejected the key, or requires one. The body is
+ *   not quoted.
+ * - 429 with "Monthly quota exceeded": the quota for requests without a key
+ *   is used up. Not retried, because waiting does not fix it.
+ * - any other 429: rate limited, retried by retryWithBackoff.
+ * - any other status: the status and the service's `detail`.
+ */
+async function safeApiFailure(response: Response, context: string): Promise<SafeApiError> {
+  if (response.status === 401 || response.status === 403) {
+    return new SafeApiError(
+      hasSafeApiKey()
+        ? `${context}: the Safe API rejected the API key (HTTP ${response.status}). Check the key.`
+        : `${context}: the Safe API requires an API key (HTTP ${response.status}). Set a Safe API key.`,
+      response.status,
+      undefined,
+      false
+    )
+  }
+  if (response.status === 429) {
+    let body = ''
+    try {
+      body = await response.text()
+    } catch {
+      body = ''
+    }
+    if (/monthly quota exceeded/i.test(body)) {
+      return new SafeApiError(
+        `${context}: the Safe API monthly quota for requests without an API key is used up. ` +
+          `A Safe API key fixes this: set SAFE_API_KEY for the CLI, or the Safe API key in Settings.`,
+        429,
+        undefined,
+        false
+      )
+    }
+    return new SafeApiError(`${context}: rate limited by the Safe API`, 429)
+  }
+  return new SafeApiError(`${context}: ${await describeFailure(response)}`, response.status)
+}
+
+/**
  * The Safe's current nonce from its Safe info, as a number.
  *
  * @throws {SafeApiError} when the service reports a nonce that is not a
@@ -162,7 +265,7 @@ export class SafeApiClient {
     return retryWithBackoff(async () => {
       let response: Response
       try {
-        response = await fetch(endpoint)
+        response = await fetch(endpoint, withSafeApiKey(endpoint))
       } catch (error) {
         throw new SafeApiError(
           `${failure}: ${error instanceof Error ? error.message : String(error)}`,
@@ -171,9 +274,7 @@ export class SafeApiClient {
         )
       }
       if (allowNotFound && response.status === 404) return NOT_FOUND
-      if (!response.ok) {
-        throw new SafeApiError(`${failure}: ${await describeFailure(response)}`, response.status)
-      }
+      if (!response.ok) throw await safeApiFailure(response, failure)
       try {
         return (await response.json()) as unknown
       } catch (error) {
@@ -449,14 +550,9 @@ export class SafeApiClient {
       const endpoint = `${this.baseUrl}/api/v1/safes/${safeAddress}/`
 
       try {
-        const response = await fetch(endpoint)
+        const response = await fetch(endpoint, withSafeApiKey(endpoint))
 
-        if (!response.ok) {
-          throw new SafeApiError(
-            `Failed to fetch Safe version: ${response.statusText}`,
-            response.status
-          )
-        }
+        if (!response.ok) throw await safeApiFailure(response, 'Failed to fetch Safe version')
 
         const data = (await response.json()) as SafeApiSafeInfo
         return data.version || '0.0.0'
@@ -510,15 +606,18 @@ export class SafeApiClient {
     const endpoint = `${this.decoderUrl}/api/v1/data-decoder`
     try {
       return await retryWithBackoff(async (): Promise<DecodeDataResult> => {
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(target ? { data, to: target, chainId: this.chainId } : { data }),
-          signal,
-        })
+        const response = await fetch(
+          endpoint,
+          withSafeApiKey(endpoint, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(target ? { data, to: target, chainId: this.chainId } : { data }),
+            signal,
+          })
+        )
 
-        if (response.status === 429) {
-          throw new SafeApiError('Safe API rate limit', 429)
+        if (response.status === 429 || response.status === 401 || response.status === 403) {
+          throw await safeApiFailure(response, 'Data decoder')
         }
         // The answer for a selector the service has no ABI for, and for empty calldata.
         if (response.status === 404) return { status: 'none' }
@@ -547,7 +646,7 @@ export class SafeApiClient {
         return { status: 'decoded', decoded: decoded as SafeApiDataDecoded }
       }, 3, 1000, this.onRetry)
     } catch (error) {
-      if (error instanceof SafeApiError && error.statusCode === 429) {
+      if (error instanceof SafeApiError && error.statusCode === 429 && error.retryable) {
         return { status: 'failed', reason: 'rate limited' }
       }
       return {

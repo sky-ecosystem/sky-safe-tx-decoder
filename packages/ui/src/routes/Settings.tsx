@@ -18,6 +18,68 @@ import { EntryTable } from '../address-book/tables';
 import { downloadCsv } from '../address-book/download';
 import type { AddressBookSafe, AddressBookSkippedRow } from '@shield3/sky-safe-core';
 
+/**
+ * The Safe API key. Stored in localStorage on this device only, and sent only
+ * to https://api.safe.global as a bearer token. The stored key is never shown:
+ * the field reads as masked, and the input is a password field cleared after
+ * saving.
+ */
+function SafeApiKeySection() {
+  const { hasSafeApiKey, setSafeApiKey } = useSettings();
+  const [draft, setDraft] = useState('');
+  const [keyError, setKeyError] = useState<string | null>(null);
+  return (
+    <section>
+      <h3 className="text-xl font-semibold mb-1">Safe API key</h3>
+      <p className="text-sm text-gray-600">
+        Requests to api.safe.global without a key share a monthly quota. A key from Safe removes that limit. The key
+        is stored in this browser on this device only and is sent only to api.safe.global.
+      </p>
+      <p className="text-sm mt-2">
+        Status: {hasSafeApiKey ? <span className="font-mono">••••••••••••</span> : 'not set'}
+      </p>
+      <form
+        className="flex gap-2 mt-2 flex-wrap"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (draft.trim() === '') return;
+          try {
+            setSafeApiKey(draft);
+            setKeyError(null);
+            setDraft('');
+          } catch (error) {
+            setKeyError(error instanceof Error ? error.message : 'The key is not valid.');
+          }
+        }}
+      >
+        <input
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={hasSafeApiKey ? 'Replace the stored key' : 'Paste a Safe API key'}
+          aria-label="Safe API key"
+          className="flex-1 min-w-[16rem] px-3 py-2 border rounded-lg text-sm font-mono"
+        />
+        <button type="submit" className="px-3 py-2 text-sm font-medium rounded-lg bg-blue-600 text-white">
+          Save
+        </button>
+        {hasSafeApiKey && (
+          <button
+            type="button"
+            onClick={() => setSafeApiKey('')}
+            className="px-3 py-2 text-sm font-medium rounded-lg border border-gray-300 bg-white"
+          >
+            Clear
+          </button>
+        )}
+      </form>
+      {keyError && <p className="text-sm text-red-800 mt-2">{keyError}</p>}
+    </section>
+  );
+}
+
 const ADDRESS_PATTERN = /^0x[a-fA-F0-9]{40}$/;
 
 const NETWORK_OPTIONS = [
@@ -425,6 +487,8 @@ export default function Settings() {
         <MySafesTable safes={mySafes?.safes ?? []} />
         {mySafes && <SkippedRows skipped={mySafes.skipped} />}
       </section>
+
+      <SafeApiKeySection />
 
       {/* Decoding — Sourcify fallback */}
       <section>
