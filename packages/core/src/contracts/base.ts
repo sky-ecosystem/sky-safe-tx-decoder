@@ -30,4 +30,13 @@ export const CONTRACTS: NetworkContract[] = [
     category: 'token',
     decimals: 18,
   },
+
+  // Wrapped BTC
+  {
+    address: '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf',
+    label: 'cbBTC',
+    description: 'cbBTC: Coinbase Wrapped BTC (Base).',
+    category: 'token',
+    decimals: 8,
+  },
 ]

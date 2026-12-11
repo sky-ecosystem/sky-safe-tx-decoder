@@ -120,6 +120,20 @@ export const CONTRACTS: NetworkContract[] = [
     category: 'token',
     decimals: 18,
   },
+  {
+    address: '0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2',
+    label: 'MKR',
+    description: 'MKR: Maker governance token, convertible to SKY.',
+    category: 'token',
+    decimals: 18,
+  },
+  {
+    address: '0x83F20F44975D03b1b09e64809B757c47f942BEeA',
+    label: 'sDAI',
+    description: 'sDAI: Savings DAI, a yield-bearing token.',
+    category: 'token',
+    decimals: 18,
+  },
 
   // CoW Protocol
   {
@@ -192,6 +206,34 @@ export const CONTRACTS: NetworkContract[] = [
     category: 'token',
     decimals: 6,
   },
+  {
+    address: '0x6c3ea9036406852006290770BEdFcAbA0e23A0e8',
+    label: 'PYUSD',
+    description: 'PYUSD: PayPal USD stablecoin issued by Paxos.',
+    category: 'token',
+    decimals: 6,
+  },
+  {
+    address: '0x40D16FC0246aD3160Ccc09B8D0D3A2cD28aE6C2f',
+    label: 'GHO',
+    description: 'GHO: Aave USD stablecoin.',
+    category: 'token',
+    decimals: 18,
+  },
+  {
+    address: '0x4c9EDD5852cd905f086C759E8383e09bff1E68B3',
+    label: 'USDe',
+    description: 'USDe: Ethena synthetic USD.',
+    category: 'token',
+    decimals: 18,
+  },
+  {
+    address: '0x9D39A5DE30e57443BfF2A8307A4256c8797A3497',
+    label: 'sUSDe',
+    description: 'sUSDe: Ethena Staked USDe, a yield-bearing token.',
+    category: 'token',
+    decimals: 18,
+  },
 
   // Wrapped natives
   {
@@ -200,6 +242,22 @@ export const CONTRACTS: NetworkContract[] = [
     description: 'WETH: Wrapped Ether (WETH9).',
     category: 'token',
     decimals: 18,
+  },
+
+  // Wrapped BTC
+  {
+    address: '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599',
+    label: 'WBTC',
+    description: 'WBTC: Wrapped Bitcoin (BitGo).',
+    category: 'token',
+    decimals: 8,
+  },
+  {
+    address: '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf',
+    label: 'cbBTC',
+    description: 'cbBTC: Coinbase Wrapped BTC.',
+    category: 'token',
+    decimals: 8,
   },
 
   // Major LSTs
@@ -215,5 +273,6 @@ export const CONTRACTS: NetworkContract[] = [
     label: 'wstETH',
     description: 'wstETH: Lido Wrapped Staked Ether.',
     category: 'token',
+    decimals: 18,
   },
 ];
