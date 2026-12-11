@@ -57,6 +57,10 @@ Transactions come from the Safe Queue Service, and decodings from the Safe Decod
 - Synthetic examples, one per decoder, for `verify -f`, Paste a transaction and the dev mock: a minimal flash-loan bundle (nonce 15), its embedded transaction (16), a 1inch fill (17) and a PSM sellGem call (18). `scripts/generate-flash-loan-fixtures.ts` writes them.
 - **Drop a .json file onto the Transaction JSON box** on the Paste a transaction page. FileReader reads it on this device. The page reads its text exactly as a paste. A file whose name does not end in .json shows "The file is not a .json file."
 
+### Tokens
+
+- The token list adds WBTC, cbBTC (Ethereum and Base), PYUSD, GHO, USDe, sUSDe, MKR and sDAI, and the decimals of wstETH. Amounts of these tokens show in token units. Each address matches the Aave address book and its on-chain `symbol()` and `decimals()`.
+
 ### Security
 
 - `react-router-dom` 7.18.3 (was 7.18.2). It fixes a slow regular expression in route matching (GitHub advisory for react-router before 7.18.3).
