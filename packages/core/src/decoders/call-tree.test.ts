@@ -30,6 +30,7 @@ import { isCallFullyDecoded } from '../utils/forwarded-calls.js'
 import { GENERAL_ADAPTER1_ABI, GENERAL_ADAPTER1_ADDRESS, BUNDLER3_ABI, BUNDLER3_ADDRESS } from './morpho-bundler3.js'
 import { USDS_PSM_WRAPPER_ABI, USDS_PSM_WRAPPER_ADDRESS } from './usds-psm-wrapper.js'
 import { ONEINCH_ROUTER_V6_ADDRESS } from './oneinch-router.js'
+import { SAFE_EXEC_TRANSACTION_ABI, parseMultiSendStrict } from './safe-exec.js'
 import type { DecodedFunction } from './types.js'
 import { LockstakeEngineDecoder, resolveHopeInBatch } from './lockstake-engine.js'
 
@@ -603,5 +604,40 @@ describe('a 1inch fill by making amount', () => {
     const fill = await decodeFill({ takerTraits: (1n << 255n) | (251_000n * 10n ** 18n) })
     expect(fill.title).toMatch(/^The Safe fills a 1inch limit order\. The Safe receives at most .+ USDC and gives at most 251,000 DAI per .+ USDC\.$/)
     expect(fill.rows!.map(row => row.label)).toEqual(['The Safe receives at most', 'Maximum rate', 'Expires', 'Allowed taker'])
+  })
+})
+
+describe('the multiSend calldata of an embedded Safe transaction', () => {
+  const exec = (inner: Hex) =>
+    encodeFunctionData({
+      abi: SAFE_EXEC_TRANSACTION_ABI,
+      functionName: 'execTransaction',
+      args: [
+        '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D',
+        0n,
+        inner,
+        1,
+        0n,
+        0n,
+        0n,
+        '0x0000000000000000000000000000000000000000',
+        '0x0000000000000000000000000000000000000000',
+        `0x${'11'.repeat(65)}`,
+      ],
+    })
+  const batch = multiSendData([{ to: DAI, data: transferData(RECIPIENT, 1n) }])
+
+  it('reports bytes after the encoded batch as trailing calldata', () => {
+    expect(parseMultiSendStrict(`${batch}00` as Hex)).toMatchObject({ ok: true, trailing: '0x00' })
+    const decoded = decode(SYNTHETIC_SAFE, exec(`${batch}00` as Hex))
+    expect(decoded.main.trailingCalldata).toBe('0x00')
+    expect(decoded.main.riskLevel).toBe('medium')
+    expect(isCallFullyDecoded({ data: exec(`${batch}00` as Hex), custom: decoded, decoded: false })).toBe(false)
+  })
+
+  it('leaves an exact batch unmarked', () => {
+    expect(parseMultiSendStrict(batch)).toMatchObject({ ok: true })
+    expect((parseMultiSendStrict(batch) as { trailing?: Hex }).trailing).toBeUndefined()
+    expect(decode(SYNTHETIC_SAFE, exec(batch)).main.trailingCalldata).toBeUndefined()
   })
 })

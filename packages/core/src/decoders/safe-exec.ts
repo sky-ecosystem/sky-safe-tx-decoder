@@ -12,7 +12,7 @@
  */
 
 import type { Address, Hex } from 'viem'
-import { decodeFunctionData, encodePacked, parseAbi } from 'viem'
+import { decodeFunctionData, encodeFunctionData, encodePacked, parseAbi } from 'viem'
 import type { DecodedFunction } from './types.js'
 import { decodeMultiSend } from '../security/multisend-decoder.js'
 import { isTrustedForDelegateCall } from '../security/delegate-call.js'
@@ -89,7 +89,7 @@ export interface MultiSendEntry {
  */
 export function parseMultiSendStrict(
   data: Hex
-): { ok: true; entries: MultiSendEntry[]; transactions: Hex } | { ok: false; error: string } {
+): { ok: true; entries: MultiSendEntry[]; transactions: Hex; trailing?: Hex } | { ok: false; error: string } {
   let transactions: Hex
   try {
     const decoded = decodeFunctionData({ abi: MULTISEND_ABI, data })
@@ -125,6 +125,15 @@ export function parseMultiSendStrict(
       ok: false,
       error: `re-packing the ${entries.length} parsed entries gives ${repacked}, and the packed transactions are ${transactions}`,
     }
+  }
+  // The multiSend calldata itself must re-encode byte for byte. Bytes after
+  // the encoded argument, or a non-standard encoding, come back as `trailing`.
+  const reencoded = encodeFunctionData({ abi: MULTISEND_ABI, functionName: 'multiSend', args: [transactions] })
+  if (reencoded.toLowerCase() !== data.toLowerCase()) {
+    const trailing = data.toLowerCase().startsWith(reencoded.toLowerCase())
+      ? (`0x${data.slice(reencoded.length)}` as Hex)
+      : data
+    return { ok: true, entries, transactions, trailing }
   }
   return { ok: true, entries, transactions }
 }
@@ -252,6 +261,15 @@ export function decodeSafeExecNode(call: TreeCallInput, ctx: TreeContext): Decod
       warn(node, 'high', `⚠️ The tool does not decode the calls of the embedded Safe transaction: ${parsed.error}. Get the calls decoded before signing.`)
     } else {
       node.title = isOuterSafe ? embeddedSafeTransactionTitle(undefined, parsed.entries.length, signatures.length > 2) : node.title
+      if (parsed.trailing) {
+        node.trailingCalldata = parsed.trailing
+        warn(
+          node,
+          'medium',
+          `⚠️ The multiSend calldata of the embedded Safe transaction does not re-encode exactly. The bytes that ` +
+            `differ: ${parsed.trailing}. Ask the proposer for the reason before signing.`
+        )
+      }
       node.children = parsed.entries.map((entry, i) => {
         const path = childPath(call.path, i + 1)
         const child = ctx.decode(
