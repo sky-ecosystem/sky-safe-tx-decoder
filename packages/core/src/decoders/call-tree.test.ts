@@ -27,7 +27,7 @@ import { decoderRegistry } from './registry.js'
 import { decodeMultiSend } from '../security/multisend-decoder.js'
 import { flattenTree, treeFindings } from './tree-common.js'
 import { isCallFullyDecoded } from '../utils/forwarded-calls.js'
-import { GENERAL_ADAPTER1_ADDRESS, BUNDLER3_ABI, BUNDLER3_ADDRESS } from './morpho-bundler3.js'
+import { GENERAL_ADAPTER1_ABI, GENERAL_ADAPTER1_ADDRESS, BUNDLER3_ABI, BUNDLER3_ADDRESS } from './morpho-bundler3.js'
 import { USDS_PSM_WRAPPER_ABI, USDS_PSM_WRAPPER_ADDRESS } from './usds-psm-wrapper.js'
 import { ONEINCH_ROUTER_V6_ADDRESS } from './oneinch-router.js'
 import type { DecodedFunction } from './types.js'
@@ -493,5 +493,41 @@ describe('a hope in a MultiSend batch', () => {
     expect(byPath('1.2').riskLevel).not.toBe('high')
     const alone = await decodeBundle({ embeddedCalls: [permission('hope'), { to: DAI, data: transferData(RECIPIENT, 1n) }] })
     expect(alone.byPath('1.2.1').riskLevel).toBe('high')
+  })
+})
+
+describe('a GeneralAdapter1 transfer of type(uint256).max', () => {
+  const MAX = (1n << 256n) - 1n
+  const step = (functionName: 'erc20Transfer' | 'erc20TransferFrom') =>
+    decode(
+      BUNDLER3_ADDRESS,
+      encodeFunctionData({
+        abi: BUNDLER3_ABI,
+        functionName: 'multicall',
+        args: [
+          [
+            {
+              to: GENERAL_ADAPTER1_ADDRESS,
+              data: encodeFunctionData({ abi: GENERAL_ADAPTER1_ABI, functionName, args: [USDC, RECIPIENT, MAX] }),
+              value: 0n,
+              skipRevert: false,
+              callbackHash: `0x${'00'.repeat(32)}`,
+            },
+          ],
+        ],
+      })
+    ).nested![0]!
+
+  it('names the whole balance of the Bundler3 sender for erc20TransferFrom', () => {
+    // GeneralAdapter1 reads balanceOf(initiator) for type(uint256).max.
+    expect(step('erc20TransferFrom').title).toBe(
+      'GeneralAdapter1 transfers the whole USDC balance of the Safe to the address in the To row.'
+    )
+  })
+
+  it('names the whole balance of GeneralAdapter1 for erc20Transfer', () => {
+    expect(step('erc20Transfer').title).toBe(
+      'GeneralAdapter1 transfers the whole USDC balance of GeneralAdapter1 to the address in the To row.'
+    )
   })
 })

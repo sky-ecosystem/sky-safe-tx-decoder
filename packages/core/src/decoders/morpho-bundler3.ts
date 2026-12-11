@@ -306,10 +306,17 @@ export function decodeGeneralAdapter1Node(call: TreeCallInput, ctx: TreeContext)
           riskLevel: 'low',
         }
   placeNode(node, call)
+  // type(uint256).max moves a whole balance: the adapter's own for
+  // erc20Transfer, and the Bundler3 sender's (balanceOf(initiator)) for
+  // erc20TransferFrom.
+  const symbol = knownToken(ctx.network, token) ? `${tokenName(ctx.network, token)} ` : 'token '
+  const initiatorName = ctx.initiator ? partyName(ctx.initiator, ctx, 'From') : 'the account that calls Morpho Bundler3'
   const readable =
-    amount === MAX_AMOUNT
-      ? `the whole ${knownToken(ctx.network, token) ? tokenName(ctx.network, token) : 'token'} balance of GeneralAdapter1`
-      : titleAmount(ctx.network, token, amount)
+    amount !== MAX_AMOUNT
+      ? titleAmount(ctx.network, token, amount)
+      : decoded.functionName === 'erc20Transfer'
+        ? `the whole ${symbol}balance of GeneralAdapter1`
+        : `the whole ${symbol}balance of ${initiatorName}`
   // The title carries the action. The addresses go in rows, where the
   // renderers show each one's address-book result.
   const to = partyName(receiver, ctx, 'To')
@@ -323,9 +330,10 @@ export function decodeGeneralAdapter1Node(call: TreeCallInput, ctx: TreeContext)
   } else {
     const repaysLoan =
       sameAddress(receiver, GENERAL_ADAPTER1_ADDRESS) && ctx.flashLoan !== undefined && sameAddress(ctx.flashLoan.token, token)
-    const from = ctx.initiator ? partyName(ctx.initiator, ctx, 'From') : 'the account that calls Morpho Bundler3'
+    // With type(uint256).max, the amount already names the sender's balance.
+    const from = amount === MAX_AMOUNT ? '' : ` from ${initiatorName}`
     node.title =
-      `GeneralAdapter1 transfers ${readable} from ${from} to ${to}.` + (repaysLoan ? ' The transfer funds the flash loan repayment.' : '')
+      `GeneralAdapter1 transfers ${readable}${from} to ${to}.` + (repaysLoan ? ' The transfer funds the flash loan repayment.' : '')
     // A To row that repeats the Contract row (GeneralAdapter1) is left out.
     node.rows = [
       { label: 'Token', value: token },
