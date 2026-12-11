@@ -41,9 +41,21 @@ export { SafeApiError }
  */
 let safeApiKey: string | null = null
 
-/** Set or clear the Safe API key. Whitespace is trimmed. An empty key clears it. */
+/**
+ * Set or clear the Safe API key. Whitespace around it is trimmed. An empty key
+ * clears it.
+ *
+ * @throws {SafeApiError} when the key holds a character outside visible ASCII
+ *   (0x21 to 0x7E), for example a line break. The key stays unchanged. The
+ *   message does not quote the key.
+ */
 export function setSafeApiKey(key: string | null | undefined): void {
   const trimmed = (key ?? '').trim()
+  if (!/^[\x21-\x7e]*$/.test(trimmed)) {
+    throw new SafeApiError(
+      'The Safe API key holds a character that is not visible ASCII, such as a space or a line break. Check the key.'
+    )
+  }
   safeApiKey = trimmed === '' ? null : trimmed
 }
 
@@ -64,9 +76,15 @@ function withSafeApiKey(url: string, init: RequestInit = {}): RequestInit {
     return init
   }
   if (origin !== SAFE_API_ORIGIN) return init
-  const headers = new Headers(init.headers)
-  headers.set('Authorization', `Bearer ${safeApiKey}`)
-  return { ...init, headers }
+  // setSafeApiKey admits only visible ASCII, so this does not throw. If it
+  // does, the error is replaced: an engine message can quote the header value.
+  try {
+    const headers = new Headers(init.headers)
+    headers.set('Authorization', `Bearer ${safeApiKey}`)
+    return { ...init, headers }
+  } catch {
+    throw new SafeApiError('The Safe API key cannot be sent as an HTTP header. Check the key.')
+  }
 }
 
 /**

@@ -27,6 +27,7 @@ import type { AddressBookSafe, AddressBookSkippedRow } from '@shield3/sky-safe-c
 function SafeApiKeySection() {
   const { hasSafeApiKey, setSafeApiKey } = useSettings();
   const [draft, setDraft] = useState('');
+  const [keyError, setKeyError] = useState<string | null>(null);
   return (
     <section>
       <h3 className="text-xl font-semibold mb-1">Safe API key</h3>
@@ -42,8 +43,13 @@ function SafeApiKeySection() {
         onSubmit={(e) => {
           e.preventDefault();
           if (draft.trim() === '') return;
-          setSafeApiKey(draft);
-          setDraft('');
+          try {
+            setSafeApiKey(draft);
+            setKeyError(null);
+            setDraft('');
+          } catch (error) {
+            setKeyError(error instanceof Error ? error.message : 'The key is not valid.');
+          }
         }}
       >
         <input
@@ -69,6 +75,7 @@ function SafeApiKeySection() {
           </button>
         )}
       </form>
+      {keyError && <p className="text-sm text-red-800 mt-2">{keyError}</p>}
     </section>
   );
 }

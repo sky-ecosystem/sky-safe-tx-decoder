@@ -72,6 +72,29 @@ describe('Safe API key', () => {
   })
 
 
+  it('rejects a key with a line break, keeps the previous key, and does not quote the key', async () => {
+    setSafeApiKey(FAKE_KEY)
+    const broken = `${FAKE_KEY}\nX-Injected: 1`
+    let error: unknown
+    try {
+      setSafeApiKey(broken)
+    } catch (e) {
+      error = e
+    }
+    expect(error).toBeInstanceOf(SafeApiError)
+    expect((error as Error).message).toContain('not visible ASCII')
+    expect((error as Error).message).not.toContain(FAKE_KEY)
+    expect(String((error as Error).stack)).not.toContain(FAKE_KEY)
+    // The previous key still applies.
+    const calls = stubFetch([{ status: 200, json: INFO }])
+    await new SafeApiClient('ethereum').fetchSafeInfo(SAFE)
+    expect(authorization(calls[0]!.init)).toBe(`Bearer ${FAKE_KEY}`)
+  })
+
+  it.each(['a b', 'tab\tkey', 'caf\u00e9'])('rejects a key with a character outside visible ASCII: %j', key => {
+    expect(() => setSafeApiKey(key)).toThrow(SafeApiError)
+  })
+
   it('clears the key with an empty value', () => {
     setSafeApiKey(FAKE_KEY)
     setSafeApiKey('')

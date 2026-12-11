@@ -47,7 +47,12 @@ function writeStoredSafeApiKey(key: string): void {
 }
 
 // Apply a stored key before any request goes out.
-setCoreSafeApiKey(readStoredSafeApiKey());
+// A stored key that the core refuses is removed.
+try {
+  setCoreSafeApiKey(readStoredSafeApiKey());
+} catch {
+  writeStoredSafeApiKey('');
+}
 
 interface SettingsValue {
   /** Fetch a verified ABI from Sourcify when the Safe API cannot decode a call. */
@@ -62,7 +67,10 @@ interface SettingsValue {
   setRemoteAddressBookUrl: (url: string) => void;
   /** Whether a Safe API key is stored. The key itself stays out of React state. */
   hasSafeApiKey: boolean;
-  /** Store a Safe API key on this device, or clear it with an empty string. */
+  /**
+   * Store a Safe API key on this device, or clear it with an empty string.
+   * Throws when the key holds a character outside visible ASCII.
+   */
   setSafeApiKey: (key: string) => void;
 }
 
@@ -74,10 +82,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   // the session; nothing is written anywhere and nothing survives the tab.
   const [remoteAddressBookUrl, setRemoteAddressBookUrl] = useState('');
   const [hasSafeApiKey, setHasSafeApiKey] = useState(() => readStoredSafeApiKey() !== '');
+  // Throws, without storing anything, when the core refuses the key.
   const setSafeApiKey = (key: string) => {
     const trimmed = key.trim();
-    writeStoredSafeApiKey(trimmed);
     setCoreSafeApiKey(trimmed);
+    writeStoredSafeApiKey(trimmed);
     setHasSafeApiKey(trimmed !== '');
   };
 

@@ -16,8 +16,14 @@ import { createVerifyCommand } from './commands/verify.js'
 
 // Safe API key, from the environment only. A command-line flag would put the
 // key in shell history. The key is sent as a bearer token to
-// https://api.safe.global and is never printed.
-setSafeApiKey(process.env.SAFE_API_KEY)
+// https://api.safe.global and is never printed. A key with a character outside
+// visible ASCII is refused, and the message does not quote it.
+try {
+  setSafeApiKey(process.env.SAFE_API_KEY)
+} catch (error) {
+  console.error(`SAFE_API_KEY: ${error instanceof Error ? error.message : 'the key is not valid.'}`)
+  process.exit(1)
+}
 
 // Read the version from package.json rather than repeating it here. The literal
 // that used to sit in this file said 0.1.5 while the package was 0.3.0, so
