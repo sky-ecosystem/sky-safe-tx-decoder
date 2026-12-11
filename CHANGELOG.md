@@ -2,9 +2,9 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.7.0] — 2026-12-11
 
-Transactions come from the Safe Queue Service, and decodings from the Safe Decoder Service. Safe is moving proposals off the Safe Transaction Service. Safe info stays on the Safe Transaction Service.
+Transactions come from the Safe Queue Service and decodings from the Safe Decoder Service, with optional Safe API key support. New decoders show Morpho Bundler3 bundles, 1inch limit-order fills, the USDS PSM wrapper and MCD Jug as a call tree in plain sentences. The token list adds WBTC, cbBTC, PYUSD, GHO, USDe, sUSDe, MKR and sDAI.
 
 ### Changed
 
@@ -57,9 +57,6 @@ Transactions come from the Safe Queue Service, and decodings from the Safe Decod
 - Synthetic examples, one per decoder, for `verify -f`, Paste a transaction and the dev mock: a minimal flash-loan bundle (nonce 15), its embedded transaction (16), a 1inch fill (17) and a PSM sellGem call (18). `scripts/generate-flash-loan-fixtures.ts` writes them.
 - **Drop a .json file onto the Transaction JSON box** on the Paste a transaction page. FileReader reads it on this device. The page reads its text exactly as a paste. A file whose name does not end in .json shows "The file is not a .json file."
 - **A remote address book label shows how recently it changed.** The service can send `last_changed_at` on each entry. A label changed in the last 7 days shows "changed 3h ago" or "changed 2d ago", amber in the first 24 hours and muted after that. The exact time is in the tooltip. The note does not change the risk level and does not block anything. An invalid or future value is ignored for that entry only. Core exports `parseLastChangedAt`, `labelChangeNote` and `LABEL_CHANGE_NOTE_WINDOW_MS`.
-
-### Tokens
-
 - The token list adds WBTC, cbBTC (Ethereum and Base), PYUSD, GHO, USDe, sUSDe, MKR and sDAI, and the decimals of wstETH. Amounts of these tokens show in token units. Each address matches the Aave address book and its on-chain `symbol()` and `decimals()`.
 
 ### Security
