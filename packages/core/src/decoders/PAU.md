@@ -317,7 +317,7 @@ The facts each function note states, and where they come from. Paths are relativ
 | A transfer above the per-message burn limit is split into several burns | `CCTPFacet.sol` lines 160-171 |
 | Each burn caps its fee at `burn * feeCapRate / 10000`, rounded down. The caps of all burns add up to at most `amount * feeCapRate / 10000` | `CCTPFacet.sol` line 166 |
 
-The decoder states the fee cap for the call in full: `Fees: at most N basis points of the amount. That is at most X = Y USDC in total, across every burn of this transfer.` It names the call selector of `getDomainParameters(uint32)` on the same Controller and facet, so a signer can read the recipient before signing.
+The decoder states the fee cap for the call in full: `Fees: at most N basis points of the amount. That is at most Y USDC for this transfer.` It names the call selector of `getDomainParameters(uint32)` on the same Controller and facet, so a signer can read the recipient before signing.
 
 `CCTPFacet.setDomainParameters(uint32 destinationDomain, bytes32 recipient, uint32 minFeeCapRate, uint32 maxFeeCapRate)`:
 
@@ -339,8 +339,8 @@ The decoder reads an address from `recipient` one way only. When the high 12 byt
 | --- | --- |
 | Every `amount` counts units of the facility's gem token, which the facet reads as `facility.gem()` at execution | `NFATPrimeFacet.sol` lines 58, 85, 108; `INFATPrimeFacet.sol` lines 50, 58, 67 |
 | `subscribe`: the ALMProxy approves `facility` to pull up to `amount` of `facility.gem()` | `NFATPrimeFacet.sol` line 60, `ApproveLib.sol` lines 15-20 |
-| `subscribe`: the ALMProxy then calls `facility.subscribe(amount, data)`, with `data` unchanged | `NFATPrimeFacet.sol` line 64 |
-| `subscribe`: the facet then resets the approval to 0 | `NFATPrimeFacet.sol` line 66 |
+| `subscribe`: the ALMProxy calls `facility.subscribe(amount, data)`, with `data` unchanged | `NFATPrimeFacet.sol` line 64 |
+| `subscribe`: the facet resets the approval to 0 after the call | `NFATPrimeFacet.sol` line 66 |
 | `data` is an arbitrary subscribe payload | `INFATPrimeFacet.sol` line 59 |
 | `withdraw` takes back queued subscribed capital that is not yet issued | `INFATPrimeFacet.sol` lines 63-69 |
 | `collect` takes repaid capital from the issued NFAT position `tokenId` | `INFATPrimeFacet.sol` lines 45-52 |

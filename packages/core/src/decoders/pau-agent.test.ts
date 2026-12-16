@@ -935,7 +935,7 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     const { call } = viaBatch(data);
     expect(call.explanation).toContain('Fees: at most 5 basis points of the amount.');
     expect(call.explanation).toContain(
-      'That is at most 500000000 = 500 USDC in total, across every burn of this transfer.'
+      'That is at most 500 USDC for this transfer.'
     );
     expect(call.warnings).toEqual([]);
   });
@@ -943,7 +943,7 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
   it('rounds the CCTP fee cap down, as the facet does', () => {
     const data = wired('0xd82592c1', ['uint256', 'uint32', 'uint64'], [19_999n, 6, 5n]);
     const { call } = viaBatch(data);
-    expect(call.explanation).toContain('That is at most 9 = 0.000009 USDC in total');
+    expect(call.explanation).toContain('That is at most 0.000009 USDC for this transfer.');
   });
 
   it('decodes CCTPFacet.setDomainParameters with the bytes32 recipient in full', () => {
@@ -1003,9 +1003,9 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     expect(paramValue(call, 'data')).toBe(PAYLOAD);
     expect(call.rawCalldata).toBe(CALLS.subscribe);
     expect(call.explanation).toContain(
-      'The ALMProxy approves facility to pull up to amount of facility.gem(). The ALMProxy then ' +
-        'calls facility.subscribe(amount, data). The facet then resets the approval to 0. This ' +
-        'decoder does not decode data.'
+      'The ALMProxy approves facility to pull up to amount of facility.gem(). The ALMProxy ' +
+        'calls facility.subscribe(amount, data). The facet resets the approval to 0 after the ' +
+        'call. This decoder does not decode data.'
     );
     expect(call.explanation).not.toContain('facility is the NFAT facility');
     expect(call.explanation).toContain('amount counts units of the facility gem token.');

@@ -581,7 +581,7 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
           candidate.signature === PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE
       )
       derived.push(
-        ...describeCctpTransfer(this.network, wire.facetName, wire.signature, args, read?.callSelector ?? null)
+        ...describeCctpTransfer(this.network, args, read?.callSelector ?? null)
       )
     }
 

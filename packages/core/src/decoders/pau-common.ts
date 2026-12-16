@@ -201,7 +201,7 @@ export const PAU_FROZEN_TABLE_CAVEAT_PREFIX =
 /** The caveat for one frozen table, with its block and date. */
 export function pauFrozenTableCaveat(frozenAtBlock: number, frozenAtDate: string): string {
   return (
-    `${PAU_FROZEN_TABLE_CAVEAT_PREFIX}${frozenAtBlock} (${frozenAtDate}). Nothing here checked ` +
+    `${PAU_FROZEN_TABLE_CAVEAT_PREFIX}${frozenAtBlock} (${frozenAtDate}). The tool did not check ` +
     `it against the chain. A call selector rewired since that block decodes to the same ` +
     `argument types under a different function name.`
   )
@@ -644,8 +644,8 @@ export const PAU_FUNCTION_NOTES: Record<string, string> = {
   // approves 0. INFATPrimeFacet.sol line 59: data is an arbitrary payload.
   'NFATPrimeFacet.subscribe(address,uint256,bytes)':
     'The ALMProxy approves facility to pull up to amount of facility.gem(). The ALMProxy ' +
-    'then calls facility.subscribe(amount, data). The facet then resets the approval to 0. ' +
-    'This decoder does not decode data.',
+    'calls facility.subscribe(amount, data). The facet resets the approval to 0 after the ' +
+    'call. This decoder does not decode data.',
   // NFATPrimeFacet.sol lines 76-96. INFATPrimeFacet.sol lines 63-69.
   'NFATPrimeFacet.withdraw(address,uint256)':
     'Withdraws queued subscribed capital that is not yet issued.',
@@ -726,6 +726,9 @@ export function describeMaxExchangeRate(
 /** `CCTPFacet._ONE_HUNDRED_PERCENT`, CCTPFacet.sol line 70. */
 const CCTP_ONE_HUNDRED_PERCENT = 10_000n
 
+/** CCTPFacet.usdc(), read through call selector 0x3520c914 on 2026-12-16. */
+const CCTP_USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
+
 /** The CCTP transfer function, keyed by `<facet contract name>.<canonical signature>`. */
 export const PAU_CCTP_TRANSFER_FUNCTION = 'CCTPFacet.transfer(uint256,uint32,uint64)'
 
@@ -747,8 +750,6 @@ export const PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE = 'getDomainParameters(uint32)
  */
 export function describeCctpTransfer(
   network: string,
-  facetName: string | null,
-  signature: string,
   args: readonly unknown[],
   readSelector: string | null
 ): string[] {
@@ -756,13 +757,18 @@ export function describeCctpTransfer(
   const destinationDomain = args[1] as number | bigint
   const feeCapRate = args[2] as bigint
   const cap = (amount * feeCapRate) / CCTP_ONE_HUNDRED_PERCENT
-  const capText = readPauAmount(network, facetName, signature, 0, cap, args).scaled ?? cap.toString()
+  // Readable units only. The raw integer stays in the amount parameter row.
+  const decimals = getKnownTokenDecimals(network, CCTP_USDC)
+  const capText =
+    decimals === null
+      ? `${cap.toString()} raw units of USDC`
+      : `${formatUnitsLoose(cap, decimals, { group: true })} USDC`
   const read = readSelector
     ? `read getDomainParameters(${destinationDomain}) through call selector ${readSelector} on the Controller`
     : `read getDomainParameters(${destinationDomain}) on the CCTPFacet through the Controller`
   return [
     `Fees: at most ${feeCapRate} basis points of the amount.`,
-    `That is at most ${capText} in total, across every burn of this transfer.`,
+    `That is at most ${capText} for this transfer.`,
     `Before signing, ${read} to see the recipient.`,
   ]
 }
