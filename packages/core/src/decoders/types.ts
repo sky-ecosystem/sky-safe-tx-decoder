@@ -154,6 +154,8 @@ export interface CowOrderClaim {
   actor: string
   /** True when the sender is known and is the owner. */
   ownerIsSender: boolean
+  /** True when the sender is known and is not the owner: GPv2Settlement reverts the call. */
+  reverts: boolean
   /** The rows the decoder states from the uid alone. Every lookup result keeps them. */
   baseRows: Array<{ label: string; value: string }>
 }

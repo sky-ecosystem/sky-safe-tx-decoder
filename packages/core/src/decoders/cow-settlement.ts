@@ -114,16 +114,34 @@ export function cowOrderApiUrl(network: string, uid: Hex): string {
   return `${COW_NETWORKS[network]!.api}/api/v1/orders/${uid}`
 }
 
-/** An amount in readable units. Native ETH reads as "ETH". */
-function amount(network: string, token: Address, raw: bigint, forTitle: boolean): string {
-  if (sameAddress(token, COW_NATIVE_ETH)) {
+/**
+ * GPv2Settlement transfers native ETH only to the receiver of a buy token
+ * with an erc20 buy token balance (GPv2Transfer.sol lines 51 to 54, 106 to
+ * 109 and 153 to 156, and GPv2Trade.sol lines 119 to 123).
+ */
+function isNativeEthBuy(order: CowApiOrder): boolean {
+  return sameAddress(order.buyToken, COW_NATIVE_ETH) && order.buyTokenBalance === 'erc20'
+}
+
+/** True when the order uses the ETH address in a place GPv2Settlement does not settle. */
+function usesEthAddressElsewhere(order: CowApiOrder): boolean {
+  return sameAddress(order.sellToken, COW_NATIVE_ETH) || (sameAddress(order.buyToken, COW_NATIVE_ETH) && !isNativeEthBuy(order))
+}
+
+/** An amount in readable units. `nativeEth` reads the ETH address as "ETH". */
+function amount(network: string, token: Address, raw: bigint, forTitle: boolean, nativeEth = false): string {
+  if (nativeEth && sameAddress(token, COW_NATIVE_ETH)) {
     const [whole, fraction = ''] = formatUnits(raw, 18).split('.')
     return `${BigInt(whole!).toLocaleString('en-US')}${fraction ? `.${fraction}` : ''} ETH`
   }
   return forTitle ? titleAmount(network, token, raw) : readableAmount(network, token, raw)
 }
 
-function baseTitle(action: CowOrderClaim['action'], actor: string): string {
+function baseTitle(action: CowOrderClaim['action'], actor: string, reverts: boolean): string {
+  if (reverts) {
+    const fn = action === 'invalidate' ? 'invalidateOrder' : 'setPreSignature'
+    return `${actor} calls ${fn} for a CoW Protocol order owned by another address. The call reverts.`
+  }
   if (action === 'presign') return `${actor} pre-signs a CoW Protocol order.`
   if (action === 'unsign') return `${actor} removes its pre-signature from a CoW Protocol order.`
   return `${actor} cancels a CoW Protocol order: GPv2Settlement marks the order as filled and does not settle it.`
@@ -197,20 +215,22 @@ export function decodeCowSettlementNode(call: TreeCallInput, ctx: TreeContext): 
     { label: 'Valid until', value: validUntil },
     { label: 'Owner', value: parts.owner },
   ]
-  if (ctx.executor && !ownerIsSender) {
+  // GPv2Signing.sol line 82 and GPv2Settlement.sol line 253.
+  const reverts = !!ctx.executor && !ownerIsSender
+  if (reverts) {
     rows.push({
-      label: 'Result',
+      label: 'Revert reason',
       value:
         action === 'invalidate'
-          ? 'The call reverts. GPv2Settlement accepts invalidateOrder only from the order owner.'
-          : 'The call reverts. GPv2Settlement accepts setPreSignature only from the order owner.',
+          ? 'GPv2Settlement accepts invalidateOrder only from the order owner.'
+          : 'GPv2Settlement accepts setPreSignature only from the order owner.',
     })
   }
   rows.push(...senderRows(ctx))
   // A signer opens the order in CoW Explorer. The digest stays in the details.
   rows.push({ label: 'CoW Explorer', value: cowExplorerUrl(ctx.network, uid) })
 
-  node.title = baseTitle(action, actor)
+  node.title = baseTitle(action, actor, reverts)
   node.rows = rows
   node.detailRows = [{ label: 'Order digest', value: parts.digest }]
   node.cowOrder = {
@@ -222,6 +242,7 @@ export function decodeCowSettlementNode(call: TreeCallInput, ctx: TreeContext): 
     settlement: checksum(call.to),
     actor,
     ownerIsSender,
+    reverts,
     baseRows: rows,
   }
   return withReencode(node, GPV2_SETTLEMENT_ABI, decoded.functionName, decoded.args, call.data)
@@ -403,10 +424,11 @@ export async function lookupCowOrder(claim: CowOrderClaim, network: string, opti
 
 /** The title clause and the amount rows of a verified order. Every limit is stated as the contract applies it. */
 function tradeTerms(order: CowApiOrder, network: string): { clause: string; rows: Array<{ label: string; value: string }> } {
+  const eth = isNativeEthBuy(order)
   const sellT = amount(network, order.sellToken, order.sellAmount, true)
-  const buyT = amount(network, order.buyToken, order.buyAmount, true)
+  const buyT = amount(network, order.buyToken, order.buyAmount, true, eth)
   const sellR = amount(network, order.sellToken, order.sellAmount, false)
-  const buyR = amount(network, order.buyToken, order.buyAmount, false)
+  const buyR = amount(network, order.buyToken, order.buyAmount, false, eth)
   const partial = order.partiallyFillable
   // GPv2Settlement adds the fee to the sell amount it transfers. A partial
   // fill pays the same share of the fee as of the amount.
@@ -445,8 +467,8 @@ function tradeTerms(order: CowApiOrder, network: string): { clause: string; rows
   }
 }
 
-function tokenDetail(token: Address): string {
-  return sameAddress(token, COW_NATIVE_ETH) ? `ETH (${COW_NATIVE_ETH})` : token
+function tokenDetail(token: Address, nativeEth: boolean): string {
+  return nativeEth && sameAddress(token, COW_NATIVE_ETH) ? `ETH (${COW_NATIVE_ETH})` : token
 }
 
 /** State a lookup result on its node. */
@@ -454,15 +476,24 @@ export function applyCowLookup(node: DecodedFunction, claim: CowOrderClaim, resu
   const base = claim.baseRows
 
   if (result.status === 'unavailable') {
+    node.detailRows = [...(node.detailRows ?? []), { label: 'CoW API response', value: result.reason }]
+    if (claim.action === 'presign' && !claim.reverts) {
+      // A pre-signature enables an order whose terms the signer has not seen.
+      // CoW Explorer reads the same API, so it is not an independent check.
+      warn(
+        node,
+        'medium',
+        '⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after ' +
+          'the order terms show here and you have reviewed them.'
+      )
+      node.rows = [...base]
+      return
+    }
+    // Removing a pre-signature or cancelling only reduces what an order can do.
     node.rows = [
-      {
-        label: 'Order details',
-        value:
-          'The order details are not in this transaction. The CoW API did not return them. Check the order in CoW Explorer before signing.',
-      },
+      { label: 'Order details', value: 'The order terms are not in this transaction. The CoW API did not return them.' },
       ...base,
     ]
-    node.detailRows = [...(node.detailRows ?? []), { label: 'CoW API response', value: result.reason }]
     return
   }
 
@@ -470,7 +501,7 @@ export function applyCowLookup(node: DecodedFunction, claim: CowOrderClaim, resu
     warn(
       node,
       'high',
-      '⚠️ The CoW API returned an order that does not match this orderUid. Check the order in CoW Explorer before signing.'
+      '⚠️ The CoW API returned an order that does not match this orderUid. The order terms are not shown.'
     )
     node.rows = [...base]
     node.detailRows = [...(node.detailRows ?? []), { label: 'CoW API response', value: result.reason }]
@@ -489,7 +520,16 @@ export function applyCowLookup(node: DecodedFunction, claim: CowOrderClaim, resu
     ...terms.rows,
     { label: 'Receiver', value: receiver },
     ...(order.partiallyFillable
-      ? [{ label: 'Partially fillable', value: 'yes. The amounts are limits. The price is the ratio of the two amounts.' }]
+      ? [{ label: 'Partially fillable', value: 'yes. The amounts are limits.' }]
+      : []),
+    ...(usesEthAddressElsewhere(order)
+      ? [
+          {
+            label: 'Settlement',
+            value:
+              'GPv2Settlement does not settle this order, because it accepts the ETH address only as the buy token with an erc20 buy token balance.',
+          },
+        ]
       : []),
     ...base,
   ]
@@ -497,8 +537,8 @@ export function applyCowLookup(node: DecodedFunction, claim: CowOrderClaim, resu
     ...(node.detailRows ?? []),
     { label: 'Order details', value: 'From the CoW API. The fields hash to the order digest in the orderUid.' },
     { label: 'Order kind', value: order.kind },
-    { label: 'Sell token', value: tokenDetail(order.sellToken) },
-    { label: 'Buy token', value: tokenDetail(order.buyToken) },
+    { label: 'Sell token', value: tokenDetail(order.sellToken, false) },
+    { label: 'Buy token', value: tokenDetail(order.buyToken, isNativeEthBuy(order)) },
     ...(order.partiallyFillable ? [] : [{ label: 'Partially fillable', value: 'no' }]),
     ...(order.feeAmount === 0n ? [{ label: 'Fee', value: '0' }] : []),
     { label: 'App data', value: order.appData },

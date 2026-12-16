@@ -107,19 +107,26 @@ The order's tokens, amounts and receiver are not in the transaction. `resolveCow
 | Result | What the card shows | Rating |
 | --- | --- | --- |
 | All three match | The order: amounts, receiver, partially fillable, and the CoW Explorer URL. Details: the order digest, kind, tokens, app data, balances, fee 0. | none |
-| Request failed, 404, non-2xx, or not a valid order | "The order details are not in this transaction. The CoW API did not return them. Check the order in CoW Explorer before signing." and the CoW Explorer URL. The reason is in the details. | none |
-| A field does not match | "⚠️ The CoW API returned an order that does not match this orderUid. Check the order in CoW Explorer before signing." and the CoW Explorer URL. The card does not show any field from the API order. The reason is in the details. | high |
+| Request failed, 404, non-2xx, network or CSP block, or not a valid order, on `setPreSignature(uid, true)` | "⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after the order terms show here and you have reviewed them." The reason is in the details. | medium |
+| The same, on `setPreSignature(uid, false)` or `invalidateOrder` | Order details row: "The order terms are not in this transaction. The CoW API did not return them." The reason is in the details. | none |
+| A field does not match | "⚠️ The CoW API returned an order that does not match this orderUid. The order terms are not shown." The card does not show any field from the API order. The reason is in the details. | high |
+
+- A pre-signature enables an order. Without verified terms, the signer has not seen what the order does. CoW Explorer reads the same CoW API, so it is not an independent check. The medium warning keeps the all-clear from printing.
+- Removing a pre-signature and cancelling an order only reduce what an order can do, so they stay neutral.
+- A call that reverts because the sender is not the owner does not get the medium warning.
+- The CoW Explorer row stays on every card as a link to the order. It is not a substitute for the verified terms.
 
 CoW Explorer URLs: `https://explorer.cow.fi/orders/{uid}`, `https://explorer.cow.fi/base/orders/{uid}`, `https://explorer.cow.fi/sepolia/orders/{uid}`.
 
 ## What each card shows
 
-The title is one sentence. Addresses are in rows.
+The title is one sentence, except for a call that reverts, which adds "The call reverts." Addresses are in rows.
 
 | Call | Title |
 | --- | --- |
 | `setPreSignature(uid, true)`, verified, the Safe is the owner | "The Safe pre-signs a CoW Protocol order: it buys exactly 14 ETH and sells at most 22,164.395783927640925698 USDS." |
 | `setPreSignature(uid, true)`, otherwise | "The Safe pre-signs a CoW Protocol order." |
+| any call, the sender is not the owner | "The Safe calls setPreSignature for a CoW Protocol order owned by another address. The call reverts." (or invalidateOrder) |
 | `setPreSignature(uid, false)` | "The Safe removes its pre-signature from a CoW Protocol order." |
 | `invalidateOrder(uid)` | "The Safe cancels a CoW Protocol order: GPv2Settlement marks the order as filled and does not settle it." |
 
@@ -134,13 +141,13 @@ Amount wording, from the trade limits above:
 
 - A non-zero fee adds "plus a fee of F" to the sell side of the title, and a Fee row. A partially fillable order says "at most F".
 - Amounts use the readable-amount helper with every digit. A token outside the built-in token list shows its raw amount, and its full address in the row.
-- `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` reads as "ETH".
+- `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` reads as "ETH" only as the buy token with an `erc20` buy token balance. GPv2Settlement transfers native ETH only there (`libraries/GPv2Transfer.sol` lines 51 to 54, 106 to 109 and 153 to 156; `libraries/GPv2Trade.sol` lines 119 to 123 allow only `erc20` or `internal` for the buy token balance). Anywhere else, the card shows the full address and a Settlement row: "GPv2Settlement does not settle this order, because it accepts the ETH address only as the buy token with an erc20 buy token balance." It is a fact, not a warning.
 - Receiver: the owner's full address with "(the owner)" when the receiver is `address(0)` or the owner. Otherwise the receiver's full address, with its address-book result. The web UI shows "Not in your address book" beside a receiver other than the owner that has no address-book label. The CLI prints "(no label in the address book)".
-- Partially fillable, when true: "yes. The amounts are limits. The price is the ratio of the two amounts."
+- Partially fillable, when true: "yes. The amounts are limits." The rate row states the limit price.
 - Valid until: the date in UTC. When the date has passed: "The date has passed. GPv2Settlement does not settle the order after this date."
 - Owner: the full address from the uid.
-- When the sender is not the owner: a Result row, "The call reverts. GPv2Settlement accepts setPreSignature only from the order owner." (or invalidateOrder). This is a fact. It does not carry a rating.
-- CoW Explorer: the full URL of the order, on every card with a 56-byte uid. The web UI shows it as a link. A signer opens the order there.
+- When the sender is not the owner: the title states that the call reverts, and a Revert reason row says "GPv2Settlement accepts setPreSignature only from the order owner." (or invalidateOrder). Source: `mixins/GPv2Signing.sol` line 82 and `GPv2Settlement.sol` line 253. It does not carry a rating.
+- CoW Explorer: the full URL of the order, on every card with a 56-byte uid. The web UI shows it as a link.
 - Order digest: bytes 0 to 31 of the uid, in the details. The CLI prints it with `--details`.
 - The verified sell token, buy token and receiver are address parameters, so the address book check sees them.
 

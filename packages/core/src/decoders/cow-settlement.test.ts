@@ -179,7 +179,7 @@ describe('setPreSignature with a verified order', () => {
       { label: 'Sells at most', value: '1,000,000 USDS' },
       { label: 'Minimum rate', value: '999,000 USDC per 1,000,000 USDS' },
       { label: 'Receiver', value: COW_OTHER_RECEIVER },
-      { label: 'Partially fillable', value: 'yes. The amounts are limits. The price is the ratio of the two amounts.' },
+      { label: 'Partially fillable', value: 'yes. The amounts are limits.' },
     ])
     expect(node.warnings ?? []).toEqual([])
   })
@@ -222,6 +222,37 @@ describe('setPreSignature with a verified order', () => {
   })
 })
 
+describe('the ETH address', () => {
+  const settlementNote =
+    'GPv2Settlement does not settle this order, because it accepts the ETH address only as the buy token with an erc20 buy token balance.'
+
+  it('reads as ETH for the buy token with an erc20 balance, with no settlement row', async () => {
+    const built = buildCowOrder({ owner: SYNTHETIC_SAFE, buyToken: COW_NATIVE_ETH, buyAmount: 2n * 10n ** 18n })
+    const { node } = await decodeAndResolve(built.presign(), { [built.uid]: built.api })
+    expect(row(node, 'Buys at least')).toBe('2 ETH')
+    expect(row(node, 'Settlement')).toBeUndefined()
+  })
+
+  it('shows the full address for a buy token with an internal balance, and states that the order does not settle', async () => {
+    const built = buildCowOrder({ owner: SYNTHETIC_SAFE, buyToken: COW_NATIVE_ETH, buyAmount: 2n, buyTokenBalance: 'internal' })
+    const { node } = await decodeAndResolve(built.presign(), { [built.uid]: built.api })
+    expect(row(node, 'Buys at least')).toBe(`2 raw units of token ${COW_NATIVE_ETH}`)
+    expect(row(node, 'Settlement')).toBe(settlementNote)
+    expect(node.warnings ?? []).toEqual([])
+  })
+
+  it('shows the full address for the sell token, and states that the order does not settle', async () => {
+    const built = buildCowOrder({ owner: SYNTHETIC_SAFE, sellToken: COW_NATIVE_ETH, sellAmount: 3n })
+    const { node } = await decodeAndResolve(built.presign(), { [built.uid]: built.api })
+    expect(node.title).toBe(
+      'The Safe pre-signs a CoW Protocol order: it sells exactly 3 raw units of a token outside the token list and buys at least 249,500 USDS.'
+    )
+    expect(row(node, 'Sells exactly')).toBe(`3 raw units of token ${COW_NATIVE_ETH}`)
+    expect(row(node, 'Settlement')).toBe(settlementNote)
+    expect(node.detailRows!.find(r => r.label === 'Sell token')!.value).toBe(COW_NATIVE_ETH)
+  })
+})
+
 describe('setPreSignature(false) and invalidateOrder', () => {
   it('states the removal of a pre-signature', async () => {
     const built = buildCowOrder({ owner: SYNTHETIC_SAFE })
@@ -239,41 +270,55 @@ describe('setPreSignature(false) and invalidateOrder', () => {
 })
 
 describe('when the order cannot be verified', () => {
-  it('states a failed fetch and the action, without a warning', async () => {
+  it('warns at medium on a pre-signature whose fetch fails, so the all-clear does not print', async () => {
     const built = buildCowOrder({ owner: SYNTHETIC_SAFE })
     const failing = (async () => {
       throw new TypeError('fetch failed')
     }) as unknown as typeof fetch
-    const { node } = await decodeAndResolve(built.presign(), {}, { fetch: failing })
+    const { decoded, node } = await decodeAndResolve(built.presign(), {}, { fetch: failing })
     expect(node.title).toBe('The Safe pre-signs a CoW Protocol order.')
     expect(node.rows).toEqual([
-      {
-        label: 'Order details',
-        value:
-          'The order details are not in this transaction. The CoW API did not return them. Check the order in CoW Explorer before signing.',
-      },
       { label: 'Valid until', value: '1 Jan 2030, 00:00 UTC' },
       { label: 'Owner', value: SYNTHETIC_SAFE },
       { label: 'CoW Explorer', value: `https://explorer.cow.fi/orders/${built.uid}` },
     ])
-    expect(node.warnings ?? []).toEqual([])
-    expect(node.riskLevel).toBe('low')
+    expect(node.warnings).toEqual(['⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after the order terms show here and you have reviewed them.'])
+    expect(node.riskLevel).toBe('medium')
+    // The CLI verdict and the UI summary count this finding.
+    const findings = treeFindings(decoded)
+    expect(findings.medium).toHaveLength(1)
+    expect(findings.high).toHaveLength(0)
     expect(node.detailRows!.find(r => r.label === 'CoW API response')!.value).toBe('the request failed: fetch failed')
   })
 
-  it('states an order the API does not find', async () => {
+  it('warns at medium on a pre-signature whose order the API does not find', async () => {
     const built = buildCowOrder({ owner: SYNTHETIC_SAFE })
-    const { node } = await decodeAndResolve(built.presign(), {})
-    expect(row(node, 'Order details')).toContain('The CoW API did not return them.')
+    const { decoded, node } = await decodeAndResolve(built.presign(), {})
+    expect(node.warnings).toEqual(['⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after the order terms show here and you have reviewed them.'])
+    expect(treeFindings(decoded).medium).toHaveLength(1)
     expect(node.detailRows!.find(r => r.label === 'CoW API response')!.value).toBe('the CoW API answered 404: the order is not found')
     expect(row(node, 'Sells exactly')).toBeUndefined()
   })
 
-  it('states a response that is not an order', async () => {
+  it('warns at medium on a pre-signature whose API answer is not an order, or a 5xx', async () => {
     const built = buildCowOrder({ owner: SYNTHETIC_SAFE })
     const { node } = await decodeAndResolve(built.presign(), { [built.uid]: { ...built.api, kind: 'Sell' } })
-    expect(row(node, 'Order details')).toContain('The CoW API did not return them.')
+    expect(node.riskLevel).toBe('medium')
     expect(node.detailRows!.find(r => r.label === 'CoW API response')!.value).toBe('the response is not a valid order: field kind')
+    const failing = (async () => new Response('busy', { status: 503 })) as unknown as typeof fetch
+    const second = await decodeAndResolve(built.presign(), {}, { fetch: failing })
+    expect(second.node.riskLevel).toBe('medium')
+    expect(second.node.detailRows!.find(r => r.label === 'CoW API response')!.value).toBe('the CoW API answered HTTP 503')
+  })
+
+  it('keeps a removal or a cancellation neutral when the API does not return the order', async () => {
+    const built = buildCowOrder({ owner: SYNTHETIC_SAFE })
+    for (const data of [built.presign(false), built.invalidate()]) {
+      const { decoded, node } = await decodeAndResolve(data, {})
+      expect(node.warnings ?? []).toEqual([])
+      expect(treeFindings(decoded).medium).toHaveLength(0)
+      expect(row(node, 'Order details')).toBe('The order terms are not in this transaction. The CoW API did not return them.')
+    }
   })
 
   it('raises a high warning when the API order does not match the uid digest', async () => {
@@ -282,7 +327,7 @@ describe('when the order cannot be verified', () => {
     const { node } = await decodeAndResolve(built.presign(), { [built.uid]: tampered })
     expect(node.title).toBe('The Safe pre-signs a CoW Protocol order.')
     expect(node.warnings).toEqual([
-      '⚠️ The CoW API returned an order that does not match this orderUid. Check the order in CoW Explorer before signing.',
+      '⚠️ The CoW API returned an order that does not match this orderUid. The order terms are not shown.',
     ])
     expect(node.riskLevel).toBe('high')
     expect(treeFindings({ main: node }).high).toHaveLength(1)
@@ -320,13 +365,30 @@ describe('orderUid checks from calldata', () => {
     expect(calls).toEqual([])
   })
 
-  it('states that the call reverts when the owner is not the Safe, without a rating', async () => {
+  it('states in the title that the call reverts when the owner is not the Safe, without a rating', async () => {
     const other = getAddress('0x0000000000000000000000000000000000000abc')
     const built = buildCowOrder({ owner: other })
     const { node } = await decodeAndResolve(built.presign(), { [built.uid]: built.api })
-    expect(node.title).toBe('The Safe pre-signs a CoW Protocol order.')
+    expect(node.title).toBe('The Safe calls setPreSignature for a CoW Protocol order owned by another address. The call reverts.')
     expect(row(node, 'Owner')).toBe(other)
-    expect(row(node, 'Result')).toBe('The call reverts. GPv2Settlement accepts setPreSignature only from the order owner.')
+    expect(row(node, 'Revert reason')).toBe('GPv2Settlement accepts setPreSignature only from the order owner.')
+    expect(node.warnings ?? []).toEqual([])
+    expect(node.riskLevel).toBe('low')
+  })
+
+  it('states a reverting invalidateOrder in the title', async () => {
+    const other = getAddress('0x0000000000000000000000000000000000000abc')
+    const built = buildCowOrder({ owner: other })
+    const { node } = await decodeAndResolve(built.invalidate(), {})
+    expect(node.title).toBe('The Safe calls invalidateOrder for a CoW Protocol order owned by another address. The call reverts.')
+    expect(row(node, 'Revert reason')).toBe('GPv2Settlement accepts invalidateOrder only from the order owner.')
+    expect(node.warnings ?? []).toEqual([])
+  })
+
+  it('does not warn on a reverting pre-signature whose order the API does not return', async () => {
+    const other = getAddress('0x0000000000000000000000000000000000000abc')
+    const built = buildCowOrder({ owner: other })
+    const { node } = await decodeAndResolve(built.presign(), {})
     expect(node.warnings ?? []).toEqual([])
     expect(node.riskLevel).toBe('low')
   })
