@@ -1,19 +1,20 @@
 /**
  * The call-tree dispatcher, and the top-level decoders built on it: Morpho
- * Bundler3, 1inch AggregationRouterV6 and the UsdsPsmWrapper.
+ * Bundler3, 1inch AggregationRouterV6, the UsdsPsmWrapper, MCD Jug and CoW
+ * Protocol GPv2Settlement.
  *
  * `decodeTreeCall` picks the decoder for one call:
  *
  *   1. selector `0x6a761202`: an embedded Safe `execTransaction`, whatever the
  *      target;
- *   2. the target is Bundler3, GeneralAdapter1, AggregationRouterV6 or the
- *      UsdsPsmWrapper;
+ *   2. the target is Bundler3, GeneralAdapter1, AggregationRouterV6, the
+ *      UsdsPsmWrapper, MCD Jug, or GPv2Settlement on a network in COW_NETWORKS;
  *   3. a decoder in the global registry for the target, such as the
  *      LockstakeEngine or PAU decoders the app registers;
  *   4. the selector is ERC-20 `approve`, `transfer` or `transferFrom`;
  *   5. otherwise the call is not decoded, high risk.
  *
- * See MORPHO-1INCH.md.
+ * See MORPHO-1INCH.md and COW.md.
  */
 
 import type { Address, Hex } from 'viem'
@@ -42,6 +43,14 @@ import {
 import { ERC20_SELECTORS, decodeErc20Node } from './erc20.js'
 import { JUG_DRIP_SELECTOR, MCD_JUG_ADDRESS, decodeJugNode } from './mcd-jug.js'
 import { SAFE_EXEC_TRANSACTION_SELECTOR, decodeSafeExecNode } from './safe-exec.js'
+import {
+  COW_NETWORKS,
+  GPV2_SETTLEMENT_ADDRESS,
+  INVALIDATE_ORDER_SELECTOR,
+  SET_PRE_SIGNATURE_SELECTOR,
+  decodeCowSettlementNode,
+  isCowSettlement,
+} from './cow-settlement.js'
 import {
   MAX_TREE_DEPTH,
   hasOwnFinding,
@@ -126,6 +135,7 @@ export function decodeTreeCall(call: TreeCallInput, ctx: TreeContext): DecodedFu
   if (sameAddress(call.to, ONEINCH_ROUTER_V6_ADDRESS)) return decodeOneInchNode(call, ctx)
   if (sameAddress(call.to, USDS_PSM_WRAPPER_ADDRESS)) return decodeUsdsPsmWrapperNode(call, ctx)
   if (sameAddress(call.to, MCD_JUG_ADDRESS)) return decodeJugNode(call, ctx)
+  if (isCowSettlement(call.to, ctx.network)) return decodeCowSettlementNode(call, ctx)
   const registered = decoderRegistry.decode(call.to, call.data, ctx.network)
   if (registered) return fromRegistryResult(registered, call, ctx)
 
@@ -173,12 +183,12 @@ function toTransactionData(root: DecodedFunction): DecodedTransactionData {
 
 /** A top-level decoder for one contract, built on the call-tree dispatcher. */
 class TreeDecoder implements CustomDecoder {
-  readonly network = 'ethereum'
   constructor(
     readonly contractAddress: Address,
     readonly contractName: string,
     private readonly selectors: readonly string[],
-    private readonly functions: readonly string[]
+    private readonly functions: readonly string[],
+    readonly network: string = 'ethereum'
   ) {}
 
   canDecode(to: Address, data: Hex): boolean {
@@ -234,6 +244,20 @@ export function createJugDecoder(): CustomDecoder {
   return new TreeDecoder(MCD_JUG_ADDRESS, 'MCD Jug', [JUG_DRIP_SELECTOR], ['drip'])
 }
 
+/** CoW Protocol GPv2Settlement: `setPreSignature` and `invalidateOrder`, one decoder per network in COW_NETWORKS. */
+export function createCowSettlementDecoders(): CustomDecoder[] {
+  return Object.keys(COW_NETWORKS).map(
+    network =>
+      new TreeDecoder(
+        GPV2_SETTLEMENT_ADDRESS,
+        'CoW Protocol GPv2Settlement',
+        [SET_PRE_SIGNATURE_SELECTOR, INVALIDATE_ORDER_SELECTOR],
+        ['setPreSignature', 'invalidateOrder'],
+        network
+      )
+  )
+}
+
 /**
  * Decode one call the Safe makes with the built-in decoders: the
  * transaction's own call, or one entry of its MultiSend batch.
@@ -277,5 +301,11 @@ export function decodeBuiltIn(
 
 /** The top-level decoders this module adds. Register each with the registry. */
 export function createCallTreeDecoders(): CustomDecoder[] {
-  return [createBundler3Decoder(), createOneInchRouterDecoder(), createUsdsPsmWrapperDecoder(), createJugDecoder()]
+  return [
+    createBundler3Decoder(),
+    createOneInchRouterDecoder(),
+    createUsdsPsmWrapperDecoder(),
+    createJugDecoder(),
+    ...createCowSettlementDecoders(),
+  ]
 }

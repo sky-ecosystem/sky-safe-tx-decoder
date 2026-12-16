@@ -8,8 +8,11 @@
  * `recoverTypedDataAddress`, and states the result on the node.
  *
  * Formats are registered by id, so other formats (Permit2, EIP-2612 permit,
- * CoW orders, Safe messages) can be added with one `registerTypedDataFormat`
- * call each. Only the 1inch AggregationRouterV6 Order is registered here.
+ * Safe messages) can be added with one `registerTypedDataFormat` call each.
+ * Two formats are registered here: the 1inch AggregationRouterV6 Order, and
+ * the CoW Protocol GPv2 Order. The CoW order carries no signature in calldata.
+ * `cow-settlement.ts` hashes it with `typedDataDigest` and compares the digest
+ * with the one in the orderUid.
  */
 
 import type { Address, Hex, TypedDataDomain } from 'viem'
@@ -69,6 +72,67 @@ registerTypedDataFormat({
   },
   primaryType: 'Order',
 })
+
+/**
+ * The CoW Protocol GPv2 Order, as GPv2Settlement hashes it.
+ *
+ * Domain and type from the verified source of GPv2Settlement
+ * `0x9008D19f58AAbD9eD0D60971565AA8510560ab41` (see COW.md):
+ *
+ * - `GPv2Signing`: `EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)`,
+ *   name "Gnosis Protocol", version "v2", the chain ID, and the settlement
+ *   contract's own address.
+ * - `GPv2Order.TYPE_HASH`: the `Order(...)` type below. `kind`,
+ *   `sellTokenBalance` and `buyTokenBalance` are EIP-712 `string` fields. The
+ *   contract stores each as the keccak256 of its string ("sell", "buy",
+ *   "erc20", "external", "internal"), which is how EIP-712 hashes a string.
+ */
+export const COW_ORDER_FORMAT_ID = 'cow-gpv2-order'
+
+registerTypedDataFormat({
+  id: COW_ORDER_FORMAT_ID,
+  label: 'CoW Protocol order',
+  signerRole: 'owner',
+  rejection: 'GPv2Settlement does not settle this order.',
+  domain: ({ chainId, verifyingContract }) => ({ name: 'Gnosis Protocol', version: 'v2', chainId, verifyingContract }),
+  types: {
+    Order: [
+      { name: 'sellToken', type: 'address' },
+      { name: 'buyToken', type: 'address' },
+      { name: 'receiver', type: 'address' },
+      { name: 'sellAmount', type: 'uint256' },
+      { name: 'buyAmount', type: 'uint256' },
+      { name: 'validTo', type: 'uint32' },
+      { name: 'appData', type: 'bytes32' },
+      { name: 'feeAmount', type: 'uint256' },
+      { name: 'kind', type: 'string' },
+      { name: 'partiallyFillable', type: 'bool' },
+      { name: 'sellTokenBalance', type: 'string' },
+      { name: 'buyTokenBalance', type: 'string' },
+    ],
+  },
+  primaryType: 'Order',
+})
+
+/**
+ * The EIP-712 digest of a message in a registered format, for a chain and a
+ * verifying contract. Throws when the format is not registered or the message
+ * does not fit its types.
+ */
+export function typedDataDigest(
+  formatId: string,
+  context: { chainId: number; verifyingContract: Address },
+  message: Record<string, unknown>
+): Hex {
+  const format = getTypedDataFormat(formatId)
+  if (!format) throw new Error(`Typed-data format ${formatId} is not registered.`)
+  return hashTypedData({
+    domain: format.domain(context),
+    types: format.types,
+    primaryType: format.primaryType,
+    message,
+  } as unknown as Parameters<typeof hashTypedData>[0])
+}
 
 /** A typed-data signature a decoder found in a call. */
 export interface TypedSignatureClaim {
