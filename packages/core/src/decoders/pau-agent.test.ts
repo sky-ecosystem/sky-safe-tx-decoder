@@ -17,11 +17,11 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Address, Hex } from 'viem';
-import { encodeAbiParameters, encodeFunctionData, parseAbi } from 'viem';
+import { encodeAbiParameters, encodeFunctionData, getAddress, parseAbi } from 'viem';
 import { decodeMultiSend } from '../security/multisend-decoder.js';
 import { PAUAdministeredAgentDecoder, createPauAgentDecoders } from './pau-agent.js';
 import { isPauFrozenTableCaveat } from './pau-common.js';
-import { isCallFullyDecoded } from '../utils/forwarded-calls.js';
+import { findForwardedCalls, isCallFullyDecoded } from '../utils/forwarded-calls.js';
 
 const GROVE_AGENT = '0xdBD17832df0e57b1732cE1C84c652E820e549BAa';
 const GROVE_CONTROLLER = '0xbf83F5974B932c7D842254042717D6A2706CE5eE';
@@ -800,6 +800,283 @@ describe('AdministeredAgent.call', () => {
     expect(decoded.nested!.every(call => call.trailingCalldata === undefined)).toBe(true);
     expect(isCallFullyDecoded({ data: REAL_NONCE_23, custom: decoded, decoded: false })).toBe(true);
   });
+});
+
+/**
+ * The TransferAsset, CCTP and NFAT prime facets on the second Controller,
+ * reported in issue #23. Every payload is synthetic, built from the facet ABI
+ * verified on Sourcify.
+ */
+describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller', () => {
+  const TRANSFER_ASSET_FACET = '0x4DA7608C331b8f135df5b985018933780eCd089D';
+  const CCTP_FACET = '0xADf62692340e46EF90336f2e75ce3b37f1148873';
+  const NFAT_PRIME_FACET = '0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8';
+  const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+  /** Synthetic addresses, not in the token registry. */
+  const DESTINATION = getAddress('0x' + 'ab'.repeat(20));
+  const FACILITY = getAddress('0x' + 'cd'.repeat(20));
+  /** The mint recipient stored for CCTP domain 6, read through getDomainParameters on 2026-12-16. */
+  const DOMAIN_6_RECIPIENT = '0x00000000000000000000000061ee4c5157ac876d1f5132dc6832ac4896f533c9';
+  /** An ERC-20 transfer, used as an opaque subscribe payload. */
+  const PAYLOAD = encodeFunctionData({
+    abi: parseAbi(['function transfer(address to, uint256 amount)']),
+    functionName: 'transfer',
+    args: [DESTINATION, 123n],
+  });
+
+  const second = new PAUAdministeredAgentDecoder({
+    address: SECOND_AGENT,
+    label: 'PAU AdministeredAgent 0x1837505D104F7a6D8b7e19452610B0A3D652EF12',
+    network: 'ethereum',
+  });
+
+  /** Controller calldata: a call selector followed by ABI-encoded arguments. */
+  const wired = (callSelector: string, types: string[], values: unknown[]): Hex =>
+    (callSelector +
+      encodeAbiParameters(
+        types.map(type => ({ type })),
+        values
+      ).slice(2)) as Hex;
+
+  const CALLS = {
+    transferAsset: wired('0x56ebb17a', ['address', 'address', 'uint256'], [USDC, DESTINATION, 5_000_000_000n]),
+    cctpTransfer: wired('0xd82592c1', ['uint256', 'uint32', 'uint64'], [10_000_000_000n, 6, 0n]),
+    setDomainParameters: wired(
+      '0x6969ad0b',
+      ['uint32', 'bytes32', 'uint32', 'uint32'],
+      [6, DOMAIN_6_RECIPIENT, 0, 5]
+    ),
+    subscribe: wired('0xe2f5e974', ['address', 'uint256', 'bytes'], [FACILITY, 10n ** 24n, PAYLOAD]),
+    withdraw: wired('0xba6cfa89', ['address', 'uint256'], [FACILITY, 4n * 10n ** 23n]),
+    collect: wired('0x440a8b3b', ['address', 'uint256', 'uint256'], [FACILITY, 7n, 3n * 10n ** 23n]),
+  } as const;
+
+  const viaBatch = (data: Hex) => {
+    const decoded = second.decode(batchCall([{ target: SECOND_CONTROLLER, data }]));
+    return { decoded, call: decoded.nested![0]! };
+  };
+  const viaCall = (data: Hex) => {
+    const encoded = encodeFunctionData({ abi: CALL_ABI, functionName: 'call', args: [SECOND_CONTROLLER, data] });
+    expect(second.canDecode(SECOND_AGENT, encoded)).toBe(true);
+    const decoded = second.decode(encoded);
+    return { decoded, call: decoded.nested![0]! };
+  };
+
+  it('decodes TransferAssetFacet.transfer and scales the amount by the asset', () => {
+    const { decoded, call } = viaBatch(CALLS.transferAsset);
+    expect(call.signature).toBe('transfer(address,address,uint256)');
+    expect(call.explanation).toMatch(bullet('Call selector (sent)', '0x56ebb17a'));
+    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0xbeabacc8'));
+    expect(call.explanation).toMatch(bullet('Facet', `${TRANSFER_ASSET_FACET} (TransferAssetFacet)`));
+    expect(call.explanation).toMatch(
+      bullet(
+        'Integration id',
+        '0x5452414e534645525f41535345545f4641434554000000000000000000000000 (TRANSFER_ASSET_FACET)'
+      )
+    );
+    expect(paramValue(call, 'asset')).toBe(USDC);
+    expect(paramValue(call, 'destination')).toBe(DESTINATION);
+    expect(paramValue(call, 'amount')).toBe('5000000000 = 5,000 USDC');
+    expect(call.explanation).toContain(
+      'Sends amount of asset from the ALMProxy to destination with an ERC-20 transfer.'
+    );
+    expect(call.warnings).toEqual([]);
+    expect(call.riskLevel).toBe('medium');
+    expect(decoded.generalWarnings).toBeUndefined();
+  });
+
+  it('leaves a TransferAssetFacet amount unscaled when the asset is not in the registry', () => {
+    const data = wired('0x56ebb17a', ['address', 'address', 'uint256'], [FACILITY, DESTINATION, 42n]);
+    const { call } = viaBatch(data);
+    expect(call.parameters.find(p => p.name === 'amount')!.value).toBe(42n);
+    expect(call.explanation).toContain(
+      `amount is denominated in the asset named by parameter 0 (${FACILITY}).`
+    );
+  });
+
+  it('decodes CCTPFacet.transfer with the amount in USDC and the recipient not in the call', () => {
+    const { call } = viaBatch(CALLS.cctpTransfer);
+    expect(call.signature).toBe('transfer(uint256,uint32,uint64)');
+    expect(call.explanation).toMatch(bullet('Call selector (sent)', '0xd82592c1'));
+    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0xb9bbdcf2'));
+    expect(call.explanation).toMatch(bullet('Facet', `${CCTP_FACET} (CCTPFacet)`));
+    expect(call.explanation).toMatch(
+      bullet('Integration id', '0x434354505f464143455400000000000000000000000000000000000000000000 (CCTP_FACET)')
+    );
+    expect(paramValue(call, 'amount')).toBe('10000000000 = 10,000 USDC');
+    expect(paramValue(call, 'destinationDomain')).toBe('6');
+    expect(call.parameters.find(p => p.name === 'feeCapRate')!.value).toBe(0n);
+    expect(call.explanation).toContain('The mint recipient is not in this call');
+    expect(call.explanation).toContain('not a chain id');
+    expect(call.explanation).toContain('feeCapRate is in basis points (10000 is 100%)');
+    expect(call.riskLevel).toBe('medium');
+  });
+
+  it('decodes CCTPFacet.setDomainParameters with the bytes32 recipient in full', () => {
+    const { decoded, call } = viaBatch(CALLS.setDomainParameters);
+    expect(call.signature).toBe('setDomainParameters(uint32,bytes32,uint32,uint32)');
+    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0x0f32bb10'));
+    expect(paramValue(call, 'destinationDomain')).toBe('6');
+    expect(paramValue(call, 'recipient')).toBe(DOMAIN_6_RECIPIENT);
+    expect(paramValue(call, 'minFeeCapRate')).toBe('0');
+    expect(paramValue(call, 'maxFeeCapRate')).toBe('5');
+    expect(call.explanation).toContain('Moves no funds.');
+    expect(call.explanation).toContain('recipient is a bytes32-encoded address on the destination chain.');
+    expect(call.explanation).toContain('Requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.');
+    expect(call.warnings).toEqual([]);
+    expect(decoded.main.riskLevel).toBe('medium');
+  });
+
+  it('decodes NFATPrimeFacet.subscribe and shows the data payload in full', () => {
+    const { call } = viaBatch(CALLS.subscribe);
+    expect(call.signature).toBe('subscribe(address,uint256,bytes)');
+    expect(call.explanation).toMatch(bullet('Call selector (sent)', '0xe2f5e974'));
+    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0xd0804281'));
+    expect(call.explanation).toMatch(bullet('Facet', `${NFAT_PRIME_FACET} (NFATPrimeFacet)`));
+    expect(call.explanation).toMatch(
+      bullet('Integration id', '0x4e4641545f5052494d455f464143455400000000000000000000000000000000 (NFAT_PRIME_FACET)')
+    );
+    expect(paramValue(call, 'facility')).toBe(FACILITY);
+    expect(call.parameters.find(p => p.name === 'amount')!.value).toBe(10n ** 24n);
+    // The complete payload, not a prefix, and not decoded as a call.
+    expect(paramValue(call, 'data')).toBe(PAYLOAD);
+    expect(call.rawCalldata).toBe(CALLS.subscribe);
+    expect(call.explanation).toContain('This decoder does not decode data. It is shown in full.');
+    expect(call.explanation).toContain('amount counts units of the facility gem token.');
+  });
+
+  it('keeps NFATPrimeFacet.withdraw apart from AaveFacet.withdraw, which shares its delegate selector', () => {
+    const AAVE_FACET = '0x8CE890A96a193ff2DD4B2eA3C682326F655f6b62';
+    const aaveWithdraw = wired('0xdb42c44d', ['address', 'uint256'], [FACILITY, 1n]);
+    const decoded = second.decode(
+      batchCall([
+        { target: SECOND_CONTROLLER, data: CALLS.withdraw },
+        { target: SECOND_CONTROLLER, data: aaveWithdraw },
+      ])
+    );
+    const [nfat, aave] = decoded.nested!;
+    for (const call of [nfat!, aave!]) {
+      expect(call.signature).toBe('withdraw(address,uint256)');
+      expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0xf3fef3a3'));
+    }
+    expect(nfat!.explanation).toMatch(bullet('Call selector (sent)', '0xba6cfa89'));
+    expect(nfat!.explanation).toMatch(bullet('Facet', `${NFAT_PRIME_FACET} (NFATPrimeFacet)`));
+    expect(nfat!.explanation).toContain('Withdraws queued subscribed capital that is not yet issued.');
+    expect(nfat!.explanation).toContain('amount counts units of the facility gem token.');
+    expect(aave!.explanation).toMatch(bullet('Facet', `${AAVE_FACET} (AaveFacet)`));
+    expect(aave!.explanation).toContain('amount counts units of the aToken.');
+    expect(aave!.explanation).not.toContain('facility');
+  });
+
+  it('decodes NFATPrimeFacet.collect with tokenId as a bare identifier', () => {
+    const { call } = viaBatch(CALLS.collect);
+    expect(call.signature).toBe('collect(address,uint256,uint256)');
+    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0xacc10f11'));
+    expect(call.parameters.find(p => p.name === 'tokenId')!.value).toBe(7n);
+    expect(call.parameters.find(p => p.name === 'amount')!.value).toBe(3n * 10n ** 23n);
+    expect(call.explanation).toContain('Collects repaid capital from the issued NFAT position tokenId.');
+    expect(call.explanation).toContain('amount counts units of the facility gem token.');
+    expect(call.explanation).not.toContain('tokenId counts');
+  });
+
+  it('decodes each rendered function through AdministeredAgent.call as a batch of one', () => {
+    const expected: Record<keyof typeof CALLS, string> = {
+      transferAsset: 'transfer(address,address,uint256)',
+      cctpTransfer: 'transfer(uint256,uint32,uint64)',
+      setDomainParameters: 'setDomainParameters(uint32,bytes32,uint32,uint32)',
+      subscribe: 'subscribe(address,uint256,bytes)',
+      withdraw: 'withdraw(address,uint256)',
+      collect: 'collect(address,uint256,uint256)',
+    };
+    for (const [key, data] of Object.entries(CALLS) as Array<[keyof typeof CALLS, Hex]>) {
+      const { decoded, call } = viaCall(data);
+      expect(decoded.main.signature).toBe('call(address,bytes)');
+      expect(decoded.nested).toHaveLength(1);
+      expect(call.signature).toBe(expected[key]);
+      expect(call.target).toBe(SECOND_CONTROLLER);
+      expect(call.rawCalldata).toBe(data);
+      expect(call.explanation).toMatch(
+        bullet('ETH value', 'the value sent to the AdministeredAgent, which call forwards in full')
+      );
+      expect(call.riskLevel).toBe('medium');
+      expect(decoded.generalWarnings).toBeUndefined();
+      expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat)).toHaveLength(1);
+      expect(isCallFullyDecoded({ data: encodeCall(data), custom: decoded, decoded: false })).toBe(true);
+    }
+  });
+
+  it('decodes all six in one batchCall with a single frozen-table caveat', () => {
+    const decoded = second.decode(
+      batchCall(Object.values(CALLS).map(data => ({ target: SECOND_CONTROLLER, data })))
+    );
+    expect(decoded.nested!.map(call => call.name)).toEqual([
+      'transfer',
+      'transfer',
+      'setDomainParameters',
+      'subscribe',
+      'withdraw',
+      'collect',
+    ]);
+    expect(decoded.main.riskLevel).toBe('medium');
+    expect(decoded.generalWarnings).toBeUndefined();
+    expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat)).toHaveLength(1);
+  });
+
+  it('decodes a new view selector through the generic table entry, at low risk', () => {
+    // usdc() on CCTPFacet, call selector 0x3520c914.
+    const { call } = viaBatch('0x3520c914');
+    expect(call.signature).toBe('usdc()');
+    expect(call.explanation).toMatch(bullet('Facet', `${CCTP_FACET} (CCTPFacet)`));
+    expect(call.parameters).toEqual([]);
+    expect(call.riskLevel).toBe('low');
+  });
+
+  it('marks trailing bytes inside a forwarded subscribe', () => {
+    const data = encodeCall(`${CALLS.subscribe}ff` as Hex);
+    const decoded = second.decode(data);
+    expect(decoded.main.trailingCalldata).toBeUndefined();
+    expect(decoded.nested![0]!.trailingCalldata).toBe('0xff');
+    expect(isCallFullyDecoded({ data, custom: decoded, decoded: false })).toBe(false);
+  });
+
+  it('refuses a non-canonical TransferAssetFacet.transfer as a re-encode mismatch', () => {
+    // The destination word carries a non-zero byte above its 20-byte address.
+    // The decoder reads the low 20 bytes, so the decoded call re-encodes to
+    // different bytes than the calldata.
+    const canonical = CALLS.transferAsset.slice(10);
+    const dirty = `0x56ebb17a${canonical.slice(0, 64)}01${canonical.slice(66)}` as Hex;
+    const { decoded, call } = viaBatch(dirty);
+    expect(call.riskLevel).toBe('high');
+    expect(call.warnings!.join('\n')).toContain('DECODED DATA DOES NOT MATCH RAW CALLDATA');
+    expect(decoded.main.riskLevel).toBe('high');
+    expect(decoded.generalWarnings!.join('\n')).toContain('DECODED DATA DOES NOT MATCH RAW CALLDATA');
+  });
+
+  it('still flags the Controller call in a one-layer decoding of call, for an agent no decoder covers', () => {
+    // The Safe API decodes AdministeredAgent.call as (address, bytes). The
+    // forwarded-call rule applies to that one-layer decoding and names the
+    // Controller call in full. The PAU decoder replaces it for a registered
+    // agent, and shows the subscribe payload in full as a decoded argument.
+    const calls = findForwardedCalls([
+      { name: 'target', type: 'address', value: SECOND_CONTROLLER },
+      { name: 'data', type: 'bytes', value: CALLS.subscribe },
+    ]);
+    expect(calls).toEqual([
+      {
+        param: 'data',
+        index: null,
+        path: 'data',
+        target: SECOND_CONTROLLER,
+        selector: '0xe2f5e974',
+        calldata: CALLS.subscribe,
+      },
+    ]);
+  });
+
+  /** AdministeredAgent.call(SECOND_CONTROLLER, data). */
+  function encodeCall(data: Hex): Hex {
+    return encodeFunctionData({ abi: CALL_ABI, functionName: 'call', args: [SECOND_CONTROLLER, data] });
+  }
 });
 
 /** The rendered value of one named parameter, as a string. */

@@ -63,6 +63,9 @@ returned bytecode for every address, and each matched on Sourcify.
 | USDSFacet | `0x1221CC4B85Ab260660aD21C2829e0EB516dffBc7` |
 | PSMFacet | `0xE4A5dAc768a310cc2316f258901b32E499653064` |
 | ERC4626Facet | `0x1dCA18608c89174181153E786778705b4A0E1a06` |
+| CCTPFacet | `0xADf62692340e46EF90336f2e75ce3b37f1148873` |
+| TransferAssetFacet | `0x4DA7608C331b8f135df5b985018933780eCd089D` |
+| NFATPrimeFacet | `0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8` |
 
 The AdministeredAgent forwards to any target. It reaches this Controller because it holds this Controller's allocator role. Read on 2026-10-16:
 
@@ -197,6 +200,19 @@ The first wiring after that measurement is also additive. Controller `0x24169Afb
 
 No existing call selector changed. The daily monitor reported the 20 new selectors as issue #12, observed at block 26181973. The `PSM_FACET` wires are identical to Grove's: the same 11 call selectors, delegate selectors and facet.
 
+The next two wirings on the same Controller are also additive. Both were located by reading `integrations()` at historical blocks, then `eth_getLogs` on the one block where the result changed.
+
+| Block | Date | Transaction | Sender | To | Log index | Integration id | Facet | Wires |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 26478415 | 2026-11-23 | `0x89917ed58d938688197cae4b9c9d4b2514f0ea2a11059530a8102c6fffcf91d9` | `0x39C9fb0257C054609DE6ea4f68391f072B860de3` | StarGuardJob `0xB18d211fA69422a9A848B790C5B4a3957F7Aa44E` | 471 | `0x434354505f464143455400000000000000000000000000000000000000000000` (`CCTP_FACET`) | `0xADf62692340e46EF90336f2e75ce3b37f1148873` | 10 |
+| 26594622 | 2026-12-09 | `0x839f506082287028c4f2c94b679cd4bf963cb5408031470b07bee6f6b59ca3ba` | `0xdC77bc261D3E890FaA53c8910cD85173d9fb926d` | `0x5aF5194B4b0909eB978e3Cf1e25333852277f07D` | 540 | `0x5452414e534645525f41535345545f4641434554000000000000000000000000` (`TRANSFER_ASSET_FACET`) | `0x4DA7608C331b8f135df5b985018933780eCd089D` | 3 |
+| 26594622 | 2026-12-09 | `0x839f506082287028c4f2c94b679cd4bf963cb5408031470b07bee6f6b59ca3ba` | `0xdC77bc261D3E890FaA53c8910cD85173d9fb926d` | `0x5aF5194B4b0909eB978e3Cf1e25333852277f07D` | 542 | `0x4e4641545f5052494d455f464143455400000000000000000000000000000000` (`NFAT_PRIME_FACET`) | `0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8` | 7 |
+
+- No existing call selector changed in either transaction.
+- The daily monitor reported the 10 `CCTP_FACET` selectors as issue #19. It reported all 20 as issue #23, observed at block 26598148.
+- The 2026-11-23 transaction also emitted `CCTPDomainParametersSet` from the Controller at log index 472. It sets CCTP domain 6 to mint recipient `0x00000000000000000000000061ee4c5157ac876d1f5132dc6832ac4896f533c9`. `getDomainParameters(6)`, read through call selector `0x3c7020e9` on 2026-12-16, returns that recipient with both fee cap rates 0.
+- What `0x5aF5194B4b0909eB978e3Cf1e25333852277f07D` is was not determined.
+
 ## Verification behaviour
 
 `pau-verify.ts` runs ONE `eth_call` to `Controller.getDispatches(bytes4[])` with exactly the
@@ -275,6 +291,57 @@ Live value read through the second Controller's wired `getMaxExchangeRate` call 
 
 The AdministeredAgent holds `ALLOCATOR_ROLE` only (see **The second Controller**). A `setMaxExchangeRate` sent through it reverts unless the agent is given `DEFAULT_ADMIN_ROLE`. The decoder still decodes it, and the function note names the required role.
 
+## TransferAsset, CCTP and NFAT prime facets
+
+The facts each function note states, and where they come from. Paths are relative to the verified source of each facet (see **Facet provenance**).
+
+`TransferAssetFacet.transfer(address asset, address destination, uint256 amount)`:
+
+| Fact | Source |
+| --- | --- |
+| The proxy calls `asset.transfer(destination, amount)` | `TransferAssetFacet.sol` lines 44-47 |
+| `amount` counts units of `asset`, in its native decimals | `ITransferAssetFacet.sol` line 33 |
+| The rate limit is keyed by `asset` and `destination` | `TransferAssetFacet.sol` lines 42, 62-69 |
+| The caller must hold `ALLOCATOR_ROLE` | `TransferAssetFacet.sol` line 40 |
+
+`CCTPFacet.transfer(uint256 amount, uint32 destinationDomain, uint64 feeCapRate)`:
+
+| Fact | Source |
+| --- | --- |
+| `amount` counts USDC, 6 decimals. The token is the facet's immutable `usdc` | `ICCTPFacet.sol` line 77, `CCTPFacet.sol` lines 89, 158 |
+| The mint recipient is read from storage for `destinationDomain`, not from the call | `CCTPFacet.sol` lines 147-149 |
+| An unset domain reverts with `CCTPFacet/domain-not-configured` | `CCTPFacet.sol` line 153 |
+| `feeCapRate` must lie within the stored minimum and maximum for the domain | `CCTPFacet.sol` lines 154-155 |
+| `feeCapRate` is in basis points. 10000 is 100% | `CCTPFacet.sol` line 70, `ICCTPFacet.sol` line 79 |
+| `destinationDomain` is a CCTP domain identifier | `ICCTPFacet.sol` line 78 |
+| A transfer above the per-message burn limit is split into several burns | `CCTPFacet.sol` lines 160-171 |
+
+`CCTPFacet.setDomainParameters(uint32 destinationDomain, bytes32 recipient, uint32 minFeeCapRate, uint32 maxFeeCapRate)`:
+
+| Fact | Source |
+| --- | --- |
+| It stores the recipient and both fee cap rates for the domain. It moves no funds | `CCTPFacet.sol` lines 124-128 |
+| `recipient` is a bytes32-encoded address that receives minted USDC | `ICCTPFacet.sol` line 64 |
+| Both fee cap rates are in basis points | `ICCTPFacet.sol` lines 65-66 |
+| A zero recipient, a minimum above the maximum, or a maximum of 10000 or more reverts | `CCTPFacet.sol` lines 119-122 |
+| The caller must hold `DEFAULT_ADMIN_ROLE`, not `ALLOCATOR_ROLE` | `CCTPFacet.sol` line 117 |
+
+`NFATPrimeFacet` `subscribe(address facility, uint256 amount, bytes data)`, `withdraw(address facility, uint256 amount)` and `collect(address facility, uint256 tokenId, uint256 amount)`:
+
+| Fact | Source |
+| --- | --- |
+| Every `amount` counts units of the facility's gem token, which the facet reads as `facility.gem()` at execution | `NFATPrimeFacet.sol` lines 58, 85, 108; `INFATPrimeFacet.sol` lines 50, 58, 67 |
+| `subscribe` passes `data` unchanged to `facility.subscribe(amount, data)` | `NFATPrimeFacet.sol` line 64 |
+| `data` is an arbitrary subscribe payload | `INFATPrimeFacet.sol` line 59 |
+| `withdraw` takes back queued subscribed capital that is not yet issued | `INFATPrimeFacet.sol` lines 63-69 |
+| `collect` takes repaid capital from the issued NFAT position `tokenId` | `INFATPrimeFacet.sol` lines 45-52 |
+| `withdraw` and `collect` revert on `amount` 0 | `NFATPrimeFacet.sol` lines 82, 105 |
+| All three require `ALLOCATOR_ROLE` | `NFATPrimeFacet.sol` lines 55, 80, 103 |
+
+The decoder shows `data` in full as a decoded `bytes` argument. It does not decode it. The forwarded-call rule (`packages/core/src/utils/forwarded-calls.ts`) applies to one-layer decodings only. A custom decoding such as this one does not run it, as for every other custom decoder.
+
+The CCTP token and messenger addresses were read through the second Controller's wired views on 2026-12-16: `usdc()` at call selector `0x3520c914` returns `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`, and `cctp()` at call selector `0xf9b8d11c` returns `0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d`.
+
 ## Amount denomination
 
 Amounts are denominated by the facet function, not by the call target. A denomination is
@@ -293,6 +360,8 @@ signature, because facet function names collide.
 | `ERC4626Facet.withdraw(address,uint256,uint256)` | parameter 0 | `maxSharesIn` counts shares of the vault `token` |
 | `ERC4626Facet.redeem(address,uint256,uint256)` | parameter 0 | `shares` counts shares of the vault `token` |
 | `ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)` | parameter 0 | `shares` counts shares of the vault `token` |
+| `TransferAssetFacet.transfer(address,address,uint256)` | parameter 0 | `amount` counts units of `asset` |
+| `CCTPFacet.transfer(uint256,uint32,uint64)` | USDC, 6 | `amount` is USDC, 6-decimal precision |
 
 The two Basin entries denominate against **parameter 1**, which is `asset`. Parameter 0 is the
 Basin. The signature is `deposit(address basin, address asset, uint256 amount, uint256
@@ -331,6 +400,9 @@ Those carry the caveat "the scale is undetermined". The caveat lands only there,
 | `ERC4626Facet.withdraw` | `amount` | counts units of the vault asset |
 | `ERC4626Facet.redeem` | `minAssetsOut` | counts units of the vault asset |
 | `ERC4626Facet.setMaxExchangeRate` | `maxExpectedAssets` | counts units of the vault asset |
+| `NFATPrimeFacet.subscribe` | `amount` | counts units of the facility gem token, `facility.gem()`, which the calldata does not name |
+| `NFATPrimeFacet.withdraw` | `amount` | counts units of the facility gem token |
+| `NFATPrimeFacet.collect` | `amount` | counts units of the facility gem token |
 
 `UniswapV3Facet.addLiquidity` and `removeLiquidity` carry their amounts inside `TokenAmounts`
 tuples. Those render as tuples with every component in full and are not scaled: `amount0` and
@@ -357,7 +429,7 @@ One call renders as:
 Other rules:
 
 - Both selectors are always shown. They differ on every wire.
-- Addresses, `bytes4` selectors, `bytes32` ids, and calldata render in full. A resolved label
+- Addresses, `bytes4` selectors, `bytes32` values, `bytes` arguments, and calldata render in full. A resolved label
   is shown beside the full value, never in place of it. The raw calldata disclosure holds the
   complete byte sequence and wraps rather than shortening.
 - Tick bounds render as raw `int24` values. TWAP windows render as raw `uint32` seconds. Tick
@@ -402,7 +474,11 @@ cover, shows the full calldata, and sets `riskLevel: 'high'`.
 **It does not decode a call selector absent from the table.** Same treatment, plus the frozen
 block, plus the `getDispatch` read that settles it.
 
-**It does not check roles.** A call the facet restricts to `DEFAULT_ADMIN_ROLE` still decodes through the agent, which holds `ALLOCATOR_ROLE` only. For `setMaxExchangeRate` the function note names the required role. The role gates of the other facets were not read for this.
+**It does not check roles.** A call the facet restricts to `DEFAULT_ADMIN_ROLE` still decodes through the agent, which holds `ALLOCATOR_ROLE` only. For `setMaxExchangeRate` and `setDomainParameters` the function note names the required role. The role gates of the other facets were not read for this.
+
+**It does not decode the `data` payload of `NFATPrimeFacet.subscribe`.** The payload renders in full as a `bytes` argument.
+
+**It does not name a CCTP domain or resolve a CCTP mint recipient.** A `CCTPFacet.transfer` does not carry the recipient. Read `getDomainParameters(destinationDomain)` through call selector `0x3c7020e9` to see it.
 
 ## Security properties
 
@@ -440,21 +516,30 @@ Controller address in the calldata, not by which agent forwarded the call.
 
 ### Last regeneration
 
-Regenerated at block 26207731 on 2026-10-16, after issue #12. The previous table was frozen at block 25798552 on 2026-08-20. Every field of every entry was compared.
+Regenerated at block 26644079 on 2026-12-16, after issues #19 and #23. The previous table was frozen at block 26207731 on 2026-10-16. Every field of every entry was compared.
 
 | Controller | Wires before | Wires after | Added | Changed | Removed |
 | --- | --- | --- | --- | --- | --- |
 | `0xbf83F5974B932c7D842254042717D6A2706CE5eE` | 47 | 47 | 0 | 0 | 0 |
-| `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38` | 15 | 35 | 20 | 0 | 0 |
+| `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38` | 35 | 55 | 20 | 0 | 0 |
 
-The 20 added wires are the `PSM_FACET` and `ERC4626_FACET` integrations listed under **Rewiring frequency**. `--check` against the chain at block 26207733 then reported 0 added, 0 changed, 0 removed.
+The 20 added wires are the `CCTP_FACET` (10), `TRANSFER_ASSET_FACET` (3) and `NFAT_PRIME_FACET` (7) integrations listed under **Rewiring frequency**. They match the issue #23 table in call selector, facet, delegate selector, signature and integration id. `--check` against the chain at block 26644081 then reported 0 added, 0 changed, 0 removed.
 
-Both new facets are verified on Sourcify as a partial match (`match`, not `exact_match`), for creation and runtime bytecode, compiler `0.8.34+commit.80d5c536`. A partial match proves the bytecode. It does not prove that the source comments and file paths are the originals. Every delegate selector resolved against the verified ABI, so no wire was omitted.
+### Facet provenance
 
-| Facet | Address | Contract | Deployed |
-| --- | --- | --- | --- |
-| `PSMFacet` | `0xE4A5dAc768a310cc2316f258901b32E499653064` | `lib/diamond-pau/src/facets/psm/PSMFacet.sol:PSMFacet` | block 25235515, transaction `0x42b747111336792761dc45daecb8cc8fd904a1daf349316e6b9011e85585b17c` |
-| `ERC4626Facet` | `0x1dCA18608c89174181153E786778705b4A0E1a06` | `lib/diamond-pau/src/facets/erc4626/ERC4626Facet.sol:ERC4626Facet` | block 25235515, transaction `0x83a10561ff4b10b299038d6ddf3013b9964e0edc7b2d7cf20041e412cb3ea3eb` |
+Each facet below was fetched from Sourcify for Ethereum mainnet. Every delegate selector resolved against the verified ABI, so no wire was omitted. Every facet was compiled with `0.8.34+commit.80d5c536`.
+
+| Facet | Address | Contract | Sourcify match | Deployed |
+| --- | --- | --- | --- | --- |
+| `PSMFacet` | `0xE4A5dAc768a310cc2316f258901b32E499653064` | `lib/diamond-pau/src/facets/psm/PSMFacet.sol:PSMFacet` | partial (`match`), creation and runtime | block 25235515, transaction `0x42b747111336792761dc45daecb8cc8fd904a1daf349316e6b9011e85585b17c` |
+| `ERC4626Facet` | `0x1dCA18608c89174181153E786778705b4A0E1a06` | `lib/diamond-pau/src/facets/erc4626/ERC4626Facet.sol:ERC4626Facet` | partial (`match`), creation and runtime | block 25235515, transaction `0x83a10561ff4b10b299038d6ddf3013b9964e0edc7b2d7cf20041e412cb3ea3eb` |
+| `CCTPFacet` | `0xADf62692340e46EF90336f2e75ce3b37f1148873` | `lib/diamond-pau/src/facets/cctp/CCTPFacet.sol:CCTPFacet` | exact (`exact_match`), creation and runtime | block 25235515, transaction `0x6c53b279bbd30da02cbde04a2aaa6f2d46abb7ecc1e0410b111cd4b254adbf73` |
+| `TransferAssetFacet` | `0x4DA7608C331b8f135df5b985018933780eCd089D` | `lib/diamond-pau/src/facets/transfer-asset/TransferAssetFacet.sol:TransferAssetFacet` | exact (`exact_match`), creation and runtime | block 25235515, transaction `0x4b2e458b08a6c81f3d1f1c02e02e7d63411e1efb69d8f5536bdf05000e83ffca` |
+| `NFATPrimeFacet` | `0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8` | `src/facets/nfat-prime/NFATPrimeFacet.sol:NFATPrimeFacet` | exact (`exact_match`), creation and runtime | block 26442692, transaction `0xe763ce11bef057249d5cfd594520565b9d6007f01c77d402139eca8f83eca9ae` |
+
+- A partial match proves the bytecode. It does not prove that the source comments and file paths are the originals.
+- An exact match also proves the metadata hash, so the source files and comments are the ones compiled.
+- The `NFATPrimeFacet` source path does not start with `lib/diamond-pau/`. It was compiled from a different project layout than the other facets. Which repository it comes from was not determined.
 
 ## The monitor
 
@@ -490,7 +575,7 @@ the other six Controllers are dormant after setup and are not covered.
 | Controller | Wires frozen | Facets |
 | --- | --- | --- |
 | `0xbf83F5974B932c7D842254042717D6A2706CE5eE` | 47 | `BasinFacet`, `PSMFacet`, `UniswapV3Facet`, `USDSFacet` |
-| `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38` | 35 | `AaveFacet`, `ERC4626Facet`, `PSMFacet`, `USDSFacet` |
+| `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38` | 55 | `AaveFacet`, `CCTPFacet`, `ERC4626Facet`, `NFATPrimeFacet`, `PSMFacet`, `TransferAssetFacet`, `USDSFacet` |
 
 State-changing wires on Grove's Controller:
 
@@ -531,11 +616,19 @@ State-changing wires on Controller `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38`:
 | `ERC4626_FACET` | `0xd04771b8` | `0xb5c5f672` | `withdraw(address,uint256,uint256)` |
 | `ERC4626_FACET` | `0xe7accdce` | `0x2b83cccd` | `redeem(address,uint256,uint256)` |
 | `ERC4626_FACET` | `0xa3124407` | `0x7011df99` | `setMaxExchangeRate(address,uint256,uint256)` |
+| `TRANSFER_ASSET_FACET` | `0x56ebb17a` | `0xbeabacc8` | `transfer(address,address,uint256)` |
+| `CCTP_FACET` | `0xd82592c1` | `0xb9bbdcf2` | `transfer(uint256,uint32,uint64)` |
+| `CCTP_FACET` | `0x6969ad0b` | `0x0f32bb10` | `setDomainParameters(uint32,bytes32,uint32,uint32)` |
+| `NFAT_PRIME_FACET` | `0xe2f5e974` | `0xd0804281` | `subscribe(address,uint256,bytes)` |
+| `NFAT_PRIME_FACET` | `0xba6cfa89` | `0xf3fef3a3` | `withdraw(address,uint256)` |
+| `NFAT_PRIME_FACET` | `0x440a8b3b` | `0xacc10f11` | `collect(address,uint256,uint256)` |
 
-The remaining 23 wires on this Controller are views and pure functions.
+The remaining 37 wires on this Controller are views and pure functions. They decode through the generic table entry and have no special rendering.
 
 `0x73d76dbe` is the delegate selector of `setMaxSlippage(address,uint256)` on both
 `UniswapV3Facet` and `AaveFacet`. The call selectors differ, and so do the facets.
+
+`0xf3fef3a3` is the delegate selector of `withdraw(address,uint256)` on both `AaveFacet` and `NFATPrimeFacet`. The call selectors are `0xdb42c44d` and `0xba6cfa89`. The rendering is keyed by facet name, so each gets its own amount note.
 
 ## Test fixtures
 
@@ -559,6 +652,8 @@ recorded `safeTxHash`, and the app reports that rather than faking a pass.
 the test suite rather than only looking wrong in a browser.
 
 The PSM and ERC-4626 tests for the second Controller use the real Controller calldata of nonces 22, 23 and 24 of Safe `0x3dE688267Cf099307aBdd85F64D8efe03D0b2b26`, inline in `pau-agent.test.ts`. They decode it through `batchCall` and through `call`. `swapUSDCToUSDS` and `setMaxExchangeRate` have no executed transaction yet, so their calldata is built from the facet ABI.
+
+The tests for the TransferAsset, CCTP and NFAT prime facets use synthetic calldata built from the facet ABI. They decode each rendered function through `batchCall` and through `call`, and check a trailing byte and a non-canonical argument word inside the forwarded call.
 
 | Nonce | safeTxHash | Calls | On-chain transaction |
 | --- | --- | --- | --- |

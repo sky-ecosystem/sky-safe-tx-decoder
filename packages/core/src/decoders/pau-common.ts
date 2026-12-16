@@ -319,7 +319,8 @@ type PauDenomination =
  *
  * Keyed by `<facet contract name>.<canonical signature>`. The facet name is
  * part of the key because facet function names collide across facets: three
- * facets in the frozen tables declare `deposit` and three declare `withdraw`.
+ * facets in the frozen tables declare `deposit`, four declare `withdraw`, and
+ * two declare `transfer`.
  * A denomination is only valid for the facet whose source was read.
  *
  * Recorded only where the facet source names the unit. Every other numeric
@@ -394,6 +395,22 @@ const PAU_AMOUNT_DENOMINATION: Record<string, Record<number, PauDenomination>> =
   'ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)': {
     1: { kind: 'operand', paramIndex: 0, note: 'denominated in the shares of the vault named by parameter 0' },
   },
+  // TransferAssetFacet.transfer(address asset, address destination, uint256
+  // amount). The facet calls IERC20Like(asset).transfer(destination, amount)
+  // from the proxy (TransferAssetFacet.sol lines 44-47), and the interface
+  // states the amount in the asset's native decimals (ITransferAssetFacet.sol
+  // line 33).
+  'TransferAssetFacet.transfer(address,address,uint256)': {
+    2: { kind: 'operand', paramIndex: 0, note: 'denominated in the asset named by parameter 0' },
+  },
+  // CCTPFacet.transfer(uint256 amount, uint32 destinationDomain, uint64
+  // feeCapRate). The facet burns its immutable `usdc` (CCTPFacet.sol lines 89,
+  // 158 and 232-246), and the interface states 6-decimal precision
+  // (ICCTPFacet.sol line 77). The token is CCTPFacet.usdc(), read through the
+  // second Controller's wired `usdc()` call selector 0x3520c914 on 2026-12-16.
+  'CCTPFacet.transfer(uint256,uint32,uint64)': {
+    0: { kind: 'token', address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', symbol: 'USDC' },
+  },
 }
 
 /**
@@ -442,6 +459,20 @@ const PAU_UNSCALED_AMOUNT: Record<string, Record<number, string>> = {
   },
   'ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)': {
     2: 'counts units of the vault asset',
+  },
+  // NFATPrimeFacet amounts. Each counts units of the facility's gem token,
+  // which the facet reads as IFacilityLike(facility).gem() at execution
+  // (NFATPrimeFacet.sol lines 58, 85, 108; INFATPrimeFacet.sol lines 50, 58,
+  // 67). The gem is not in the calldata. `collect` parameter 1 is a tokenId,
+  // not an amount.
+  'NFATPrimeFacet.subscribe(address,uint256,bytes)': {
+    1: 'counts units of the facility gem token',
+  },
+  'NFATPrimeFacet.withdraw(address,uint256)': {
+    1: 'counts units of the facility gem token',
+  },
+  'NFATPrimeFacet.collect(address,uint256,uint256)': {
+    2: 'counts units of the facility gem token',
   },
 }
 
@@ -586,6 +617,41 @@ export const PAU_FUNCTION_NOTES: Record<string, string> = {
   'ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)':
     'Moves no funds. Caps the assets per share a deposit into this vault may pay. Does not ' +
     'bound withdraw or redeem. Requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.',
+  // TransferAssetFacet.sol lines 36-47: an ERC-20 transfer from the proxy,
+  // rate limited per (asset, destination).
+  'TransferAssetFacet.transfer(address,address,uint256)':
+    'Sends amount of asset from the ALMProxy to destination with an ERC-20 transfer.',
+  // CCTPFacet.sol lines 138-175. The mint recipient comes from storage, keyed by
+  // destinationDomain (lines 147-153). feeCapRate is checked against the stored
+  // bounds (lines 154-155) and is in basis points (line 70, ICCTPFacet.sol
+  // line 79).
+  'CCTPFacet.transfer(uint256,uint32,uint64)':
+    'Burns USDC from the ALMProxy through CCTP. The mint recipient is not in this call: the ' +
+    'facet reads it from the parameters stored for destinationDomain by setDomainParameters, ' +
+    'and reverts if none are set. destinationDomain is a CCTP domain identifier, not a chain ' +
+    'id. feeCapRate is in basis points (10000 is 100%) and must lie within the bounds stored ' +
+    'for destinationDomain.',
+  // CCTPFacet.sol lines 108-131 (onlyRole(DEFAULT_ADMIN_ROLE) at line 117).
+  // ICCTPFacet.sol lines 61-67: recipient is a bytes32-encoded address, fee cap
+  // rates are in basis points.
+  'CCTPFacet.setDomainParameters(uint32,bytes32,uint32,uint32)':
+    'Moves no funds. Sets the mint recipient and the fee cap rate bounds for ' +
+    'destinationDomain. Every later transfer to that domain mints to recipient. recipient is ' +
+    'a bytes32-encoded address on the destination chain. Fee cap rates are in basis points ' +
+    '(10000 is 100%). Requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.',
+  // NFATPrimeFacet.sol lines 51-73. data is passed unchanged to
+  // facility.subscribe(amount, data) (line 64). INFATPrimeFacet.sol line 59.
+  'NFATPrimeFacet.subscribe(address,uint256,bytes)':
+    'facility is the NFAT facility. data is an arbitrary payload the facet passes to ' +
+    'facility.subscribe(amount, data). This decoder does not decode data. It is shown in full.',
+  // NFATPrimeFacet.sol lines 76-96. INFATPrimeFacet.sol lines 63-69.
+  'NFATPrimeFacet.withdraw(address,uint256)':
+    'facility is the NFAT facility. Withdraws queued subscribed capital that is not yet ' +
+    'issued.',
+  // NFATPrimeFacet.sol lines 99-119. INFATPrimeFacet.sol lines 45-52.
+  'NFATPrimeFacet.collect(address,uint256,uint256)':
+    'facility is the NFAT facility. Collects repaid capital from the issued NFAT position ' +
+    'tokenId.',
 }
 
 // --- ERC-4626 max exchange rate ---------------------------------------------
