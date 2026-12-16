@@ -315,23 +315,32 @@ The facts each function note states, and where they come from. Paths are relativ
 | `feeCapRate` is in basis points. 10000 is 100% | `CCTPFacet.sol` line 70, `ICCTPFacet.sol` line 79 |
 | `destinationDomain` is a CCTP domain identifier | `ICCTPFacet.sol` line 78 |
 | A transfer above the per-message burn limit is split into several burns | `CCTPFacet.sol` lines 160-171 |
+| Each burn caps its fee at `burn * feeCapRate / 10000`, rounded down. The caps of all burns add up to at most `amount * feeCapRate / 10000` | `CCTPFacet.sol` line 166 |
+
+The decoder states the fee cap for the call in full: `Fees: at most N basis points of the amount. That is at most X = Y USDC in total, across every burn of this transfer.` It names the call selector of `getDomainParameters(uint32)` on the same Controller and facet, so a signer can read the recipient before signing.
 
 `CCTPFacet.setDomainParameters(uint32 destinationDomain, bytes32 recipient, uint32 minFeeCapRate, uint32 maxFeeCapRate)`:
 
 | Fact | Source |
 | --- | --- |
 | It stores the recipient and both fee cap rates for the domain. It moves no funds | `CCTPFacet.sol` lines 124-128 |
+| A later call for the same domain replaces them | `CCTPFacet.sol` lines 124-128 |
+| The stored field is `mintRecipient` | `ICCTPFacet.sol` lines 18-22 |
 | `recipient` is a bytes32-encoded address that receives minted USDC | `ICCTPFacet.sol` line 64 |
 | Both fee cap rates are in basis points | `ICCTPFacet.sol` lines 65-66 |
 | A zero recipient, a minimum above the maximum, or a maximum of 10000 or more reverts | `CCTPFacet.sol` lines 119-122 |
 | The caller must hold `DEFAULT_ADMIN_ROLE`, not `ALLOCATOR_ROLE` | `CCTPFacet.sol` line 117 |
+
+The decoder reads an address from `recipient` one way only. When the high 12 bytes are zero, it shows the low 20 bytes as a checksummed address in a row named `mintRecipient`, with its address-book result. When they are not zero, it shows the bytes32 only. It does not read any other encoding.
 
 `NFATPrimeFacet` `subscribe(address facility, uint256 amount, bytes data)`, `withdraw(address facility, uint256 amount)` and `collect(address facility, uint256 tokenId, uint256 amount)`:
 
 | Fact | Source |
 | --- | --- |
 | Every `amount` counts units of the facility's gem token, which the facet reads as `facility.gem()` at execution | `NFATPrimeFacet.sol` lines 58, 85, 108; `INFATPrimeFacet.sol` lines 50, 58, 67 |
-| `subscribe` passes `data` unchanged to `facility.subscribe(amount, data)` | `NFATPrimeFacet.sol` line 64 |
+| `subscribe`: the ALMProxy approves `facility` to pull up to `amount` of `facility.gem()` | `NFATPrimeFacet.sol` line 60, `ApproveLib.sol` lines 15-20 |
+| `subscribe`: the ALMProxy then calls `facility.subscribe(amount, data)`, with `data` unchanged | `NFATPrimeFacet.sol` line 64 |
+| `subscribe`: the facet then resets the approval to 0 | `NFATPrimeFacet.sol` line 66 |
 | `data` is an arbitrary subscribe payload | `INFATPrimeFacet.sol` line 59 |
 | `withdraw` takes back queued subscribed capital that is not yet issued | `INFATPrimeFacet.sol` lines 63-69 |
 | `collect` takes repaid capital from the issued NFAT position `tokenId` | `INFATPrimeFacet.sol` lines 45-52 |
@@ -400,7 +409,7 @@ Those carry the caveat "the scale is undetermined". The caveat lands only there,
 | `ERC4626Facet.withdraw` | `amount` | counts units of the vault asset |
 | `ERC4626Facet.redeem` | `minAssetsOut` | counts units of the vault asset |
 | `ERC4626Facet.setMaxExchangeRate` | `maxExpectedAssets` | counts units of the vault asset |
-| `NFATPrimeFacet.subscribe` | `amount` | counts units of the facility gem token, `facility.gem()`, which the calldata does not name |
+| `NFATPrimeFacet.subscribe` | `amount` | counts units of the facility gem token |
 | `NFATPrimeFacet.withdraw` | `amount` | counts units of the facility gem token |
 | `NFATPrimeFacet.collect` | `amount` | counts units of the facility gem token |
 
@@ -423,7 +432,7 @@ One call renders as:
 | --- | --- |
 | Heading | the facet function name and its canonical signature |
 | Context bullets | Controller, call selector sent, delegate selector executed, facet address and contract name, integration id and label, ETH value |
-| Parameters | the decoded arguments, and nothing else |
+| Parameters | the decoded arguments, and the address a bytes32 `recipient` carries (see **TransferAsset, CCTP and NFAT prime facets**) |
 | Raw calldata | that call's complete calldata, behind a disclosure in the web UI |
 
 Other rules:

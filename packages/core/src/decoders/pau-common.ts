@@ -33,6 +33,7 @@
  */
 
 import type { AbiFunction, Address, Hex } from 'viem'
+import { getAddress } from 'viem'
 import { formatUnitsLoose } from '../utils/units.js'
 import { getKnownTokenDecimals } from '../utils/token-decimals.js'
 import { CONTRACTS_BY_NETWORK } from '../contracts/index.js'
@@ -617,41 +618,40 @@ export const PAU_FUNCTION_NOTES: Record<string, string> = {
   'ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)':
     'Moves no funds. Caps the assets per share a deposit into this vault may pay. Does not ' +
     'bound withdraw or redeem. Requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.',
-  // TransferAssetFacet.sol lines 36-47: an ERC-20 transfer from the proxy,
-  // rate limited per (asset, destination).
-  'TransferAssetFacet.transfer(address,address,uint256)':
-    'Sends amount of asset from the ALMProxy to destination with an ERC-20 transfer.',
+  // TransferAssetFacet.sol lines 44-47: the proxy calls asset.transfer.
+  'TransferAssetFacet.transfer(address,address,uint256)': 'Sends asset from the ALMProxy.',
   // CCTPFacet.sol lines 138-175. The mint recipient comes from storage, keyed by
-  // destinationDomain (lines 147-153). feeCapRate is checked against the stored
-  // bounds (lines 154-155) and is in basis points (line 70, ICCTPFacet.sol
-  // line 79).
+  // destinationDomain (lines 147-149), and an unset one reverts (line 153).
+  // feeCapRate is checked against the stored bounds (lines 154-155). The fee
+  // cap and the recipient read are stated per call: see describeCctpTransfer.
   'CCTPFacet.transfer(uint256,uint32,uint64)':
-    'Burns USDC from the ALMProxy through CCTP. The mint recipient is not in this call: the ' +
-    'facet reads it from the parameters stored for destinationDomain by setDomainParameters, ' +
-    'and reverts if none are set. destinationDomain is a CCTP domain identifier, not a chain ' +
-    'id. feeCapRate is in basis points (10000 is 100%) and must lie within the bounds stored ' +
-    'for destinationDomain.',
-  // CCTPFacet.sol lines 108-131 (onlyRole(DEFAULT_ADMIN_ROLE) at line 117).
+    'Burns USDC from the ALMProxy through CCTP. The facet reads the mint recipient from the ' +
+    'parameters stored for destinationDomain. The call reverts if no recipient is set for ' +
+    'destinationDomain. destinationDomain is a CCTP domain identifier, not a chain id. ' +
+    'feeCapRate must lie within the fee cap rate bounds stored for destinationDomain.',
+  // CCTPFacet.sol lines 108-131 (onlyRole(DEFAULT_ADMIN_ROLE) at line 117). The
+  // storage write at lines 124-128 replaces the previous parameters.
   // ICCTPFacet.sol lines 61-67: recipient is a bytes32-encoded address, fee cap
   // rates are in basis points.
   'CCTPFacet.setDomainParameters(uint32,bytes32,uint32,uint32)':
     'Moves no funds. Sets the mint recipient and the fee cap rate bounds for ' +
-    'destinationDomain. Every later transfer to that domain mints to recipient. recipient is ' +
-    'a bytes32-encoded address on the destination chain. Fee cap rates are in basis points ' +
-    '(10000 is 100%). Requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.',
-  // NFATPrimeFacet.sol lines 51-73. data is passed unchanged to
-  // facility.subscribe(amount, data) (line 64). INFATPrimeFacet.sol line 59.
+    'destinationDomain. Later transfers to destinationDomain mint to this recipient until ' +
+    'another setDomainParameters for destinationDomain replaces it. recipient is a ' +
+    'bytes32-encoded address on the destination chain. Fee cap rates are in basis points. ' +
+    'Requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.',
+  // NFATPrimeFacet.sol lines 60, 64 and 66, with ApproveLib.sol lines 15-20:
+  // the proxy approves facility, calls facility.subscribe(amount, data), then
+  // approves 0. INFATPrimeFacet.sol line 59: data is an arbitrary payload.
   'NFATPrimeFacet.subscribe(address,uint256,bytes)':
-    'facility is the NFAT facility. data is an arbitrary payload the facet passes to ' +
-    'facility.subscribe(amount, data). This decoder does not decode data. It is shown in full.',
+    'The ALMProxy approves facility to pull up to amount of facility.gem(). The ALMProxy ' +
+    'then calls facility.subscribe(amount, data). The facet then resets the approval to 0. ' +
+    'This decoder does not decode data.',
   // NFATPrimeFacet.sol lines 76-96. INFATPrimeFacet.sol lines 63-69.
   'NFATPrimeFacet.withdraw(address,uint256)':
-    'facility is the NFAT facility. Withdraws queued subscribed capital that is not yet ' +
-    'issued.',
+    'Withdraws queued subscribed capital that is not yet issued.',
   // NFATPrimeFacet.sol lines 99-119. INFATPrimeFacet.sol lines 45-52.
   'NFATPrimeFacet.collect(address,uint256,uint256)':
-    'facility is the NFAT facility. Collects repaid capital from the issued NFAT position ' +
-    'tokenId.',
+    'Collects repaid capital from the issued NFAT position tokenId.',
 }
 
 // --- ERC-4626 max exchange rate ---------------------------------------------
@@ -719,4 +719,71 @@ export function describeMaxExchangeRate(
       `${shares.toString()} = ${rate.toString()}, rounded down. The rate counts raw asset ` +
       `units per raw share unit.`,
   }
+}
+
+// --- CCTP -------------------------------------------------------------------
+
+/** `CCTPFacet._ONE_HUNDRED_PERCENT`, CCTPFacet.sol line 70. */
+const CCTP_ONE_HUNDRED_PERCENT = 10_000n
+
+/** The CCTP transfer function, keyed by `<facet contract name>.<canonical signature>`. */
+export const PAU_CCTP_TRANSFER_FUNCTION = 'CCTPFacet.transfer(uint256,uint32,uint64)'
+
+/** The view a signer reads to see the mint recipient of a domain. */
+export const PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE = 'getDomainParameters(uint32)'
+
+/**
+ * The facts a `CCTPFacet.transfer(amount, destinationDomain, feeCapRate)` call
+ * fixes beyond its arguments, one sentence each.
+ *
+ * The fee cap. The facet splits `amount` into burns of at most the per-message
+ * burn limit, and caps each burn's fee at `burn * feeCapRate / 10000`, rounded
+ * down (CCTPFacet.sol lines 161-171). The caps of all burns add up to at most
+ * `amount * feeCapRate / 10000`, rounded down.
+ *
+ * The recipient. It is not in the call. `readSelector` is the Controller call
+ * selector of `getDomainParameters(uint32)` on the same facet, or null when the
+ * table does not wire it.
+ */
+export function describeCctpTransfer(
+  network: string,
+  facetName: string | null,
+  signature: string,
+  args: readonly unknown[],
+  readSelector: string | null
+): string[] {
+  const amount = args[0] as bigint
+  const destinationDomain = args[1] as number | bigint
+  const feeCapRate = args[2] as bigint
+  const cap = (amount * feeCapRate) / CCTP_ONE_HUNDRED_PERCENT
+  const capText = readPauAmount(network, facetName, signature, 0, cap, args).scaled ?? cap.toString()
+  const read = readSelector
+    ? `read getDomainParameters(${destinationDomain}) through call selector ${readSelector} on the Controller`
+    : `read getDomainParameters(${destinationDomain}) on the CCTPFacet through the Controller`
+  return [
+    `Fees: at most ${feeCapRate} basis points of the amount.`,
+    `That is at most ${capText} in total, across every burn of this transfer.`,
+    `Before signing, ${read} to see the recipient.`,
+  ]
+}
+
+/**
+ * bytes32 parameters that carry an address, keyed by
+ * `<facet contract name>.<canonical signature>`, with the name the facet
+ * source gives the address.
+ *
+ * `CCTPFacet.setDomainParameters` stores `recipient` as `mintRecipient`
+ * (ICCTPFacet.sol lines 18-22 and 64).
+ */
+export const PAU_BYTES32_ADDRESS_PARAMS: Record<string, { paramIndex: number; name: string }> = {
+  'CCTPFacet.setDomainParameters(uint32,bytes32,uint32,uint32)': { paramIndex: 1, name: 'mintRecipient' },
+}
+
+/**
+ * The address in the low 20 bytes of a bytes32, checksummed, when the high 12
+ * bytes are zero. Null otherwise. No other encoding is read.
+ */
+export function bytes32LowAddress(value: unknown): Address | null {
+  if (typeof value !== 'string' || !/^0x0{24}[0-9a-fA-F]{40}$/.test(value)) return null
+  return getAddress(`0x${value.slice(26)}`)
 }

@@ -877,9 +877,7 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     expect(paramValue(call, 'asset')).toBe(USDC);
     expect(paramValue(call, 'destination')).toBe(DESTINATION);
     expect(paramValue(call, 'amount')).toBe('5000000000 = 5,000 USDC');
-    expect(call.explanation).toContain(
-      'Sends amount of asset from the ALMProxy to destination with an ERC-20 transfer.'
-    );
+    expect(call.explanation).toContain('Sends asset from the ALMProxy.');
     expect(call.warnings).toEqual([]);
     expect(call.riskLevel).toBe('medium');
     expect(decoded.generalWarnings).toBeUndefined();
@@ -906,10 +904,35 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     expect(paramValue(call, 'amount')).toBe('10000000000 = 10,000 USDC');
     expect(paramValue(call, 'destinationDomain')).toBe('6');
     expect(call.parameters.find(p => p.name === 'feeCapRate')!.value).toBe(0n);
-    expect(call.explanation).toContain('The mint recipient is not in this call');
+    expect(call.explanation).toContain(
+      'The facet reads the mint recipient from the parameters stored for destinationDomain.'
+    );
+    expect(call.explanation).toContain('The call reverts if no recipient is set for destinationDomain.');
     expect(call.explanation).toContain('not a chain id');
-    expect(call.explanation).toContain('feeCapRate is in basis points (10000 is 100%)');
+    expect(call.explanation).toContain('Fees: at most 0 basis points of the amount.');
+    expect(call.explanation).toContain(
+      'Before signing, read getDomainParameters(6) through call selector 0x3c7020e9 on the ' +
+        'Controller to see the recipient.'
+    );
     expect(call.riskLevel).toBe('medium');
+  });
+
+  it('states the CCTP fee cap for the whole transfer', () => {
+    // 1,000,000 USDC at 5 basis points. Each burn caps its fee at
+    // burn * 5 / 10000, rounded down, so the total is at most 500 USDC.
+    const data = wired('0xd82592c1', ['uint256', 'uint32', 'uint64'], [1_000_000_000_000n, 6, 5n]);
+    const { call } = viaBatch(data);
+    expect(call.explanation).toContain('Fees: at most 5 basis points of the amount.');
+    expect(call.explanation).toContain(
+      'That is at most 500000000 = 500 USDC in total, across every burn of this transfer.'
+    );
+    expect(call.warnings).toEqual([]);
+  });
+
+  it('rounds the CCTP fee cap down, as the facet does', () => {
+    const data = wired('0xd82592c1', ['uint256', 'uint32', 'uint64'], [19_999n, 6, 5n]);
+    const { call } = viaBatch(data);
+    expect(call.explanation).toContain('That is at most 9 = 0.000009 USDC in total');
   });
 
   it('decodes CCTPFacet.setDomainParameters with the bytes32 recipient in full', () => {
@@ -918,13 +941,40 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0x0f32bb10'));
     expect(paramValue(call, 'destinationDomain')).toBe('6');
     expect(paramValue(call, 'recipient')).toBe(DOMAIN_6_RECIPIENT);
+    // The low 20 bytes, checksummed, as its own row after recipient.
+    expect(call.parameters.map(p => p.name)).toEqual([
+      'destinationDomain',
+      'recipient',
+      'mintRecipient',
+      'minFeeCapRate',
+      'maxFeeCapRate',
+    ]);
+    expect(call.parameters[2]).toEqual({
+      name: 'mintRecipient',
+      type: 'address',
+      value: '0x61ee4C5157AC876D1F5132Dc6832AC4896F533C9',
+    });
+    expect(call.explanation).toContain('mintRecipient is the address in the low 20 bytes of recipient.');
     expect(paramValue(call, 'minFeeCapRate')).toBe('0');
     expect(paramValue(call, 'maxFeeCapRate')).toBe('5');
     expect(call.explanation).toContain('Moves no funds.');
+    expect(call.explanation).toContain(
+      'Later transfers to destinationDomain mint to this recipient until another ' +
+        'setDomainParameters for destinationDomain replaces it.'
+    );
     expect(call.explanation).toContain('recipient is a bytes32-encoded address on the destination chain.');
     expect(call.explanation).toContain('Requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.');
     expect(call.warnings).toEqual([]);
     expect(decoded.main.riskLevel).toBe('medium');
+  });
+
+  it('shows only the bytes32 when its high 12 bytes are not zero', () => {
+    const recipient = `0x01${'00'.repeat(11)}61ee4c5157ac876d1f5132dc6832ac4896f533c9`;
+    const data = wired('0x6969ad0b', ['uint32', 'bytes32', 'uint32', 'uint32'], [6, recipient, 0, 5]);
+    const { call } = viaBatch(data);
+    expect(paramValue(call, 'recipient')).toBe(recipient);
+    expect(call.parameters.map(p => p.name)).not.toContain('mintRecipient');
+    expect(call.explanation).not.toContain('low 20 bytes');
   });
 
   it('decodes NFATPrimeFacet.subscribe and shows the data payload in full', () => {
@@ -941,7 +991,12 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     // The complete payload, not a prefix, and not decoded as a call.
     expect(paramValue(call, 'data')).toBe(PAYLOAD);
     expect(call.rawCalldata).toBe(CALLS.subscribe);
-    expect(call.explanation).toContain('This decoder does not decode data. It is shown in full.');
+    expect(call.explanation).toContain(
+      'The ALMProxy approves facility to pull up to amount of facility.gem(). The ALMProxy then ' +
+        'calls facility.subscribe(amount, data). The facet then resets the approval to 0. This ' +
+        'decoder does not decode data.'
+    );
+    expect(call.explanation).not.toContain('facility is the NFAT facility');
     expect(call.explanation).toContain('amount counts units of the facility gem token.');
   });
 

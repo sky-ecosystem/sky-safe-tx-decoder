@@ -54,10 +54,15 @@ import { checkReencode } from './sky-common.js'
 import {
   findPauControllerTable,
   findPauWire,
+  bytes32LowAddress,
+  describeCctpTransfer,
   describeMaxExchangeRate,
   describeMaxSlippage,
   readPauAmount,
   pauFrozenTableCaveat,
+  PAU_BYTES32_ADDRESS_PARAMS,
+  PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE,
+  PAU_CCTP_TRANSFER_FUNCTION,
   PAU_FUNCTION_NOTES,
   PAU_MAX_EXCHANGE_RATE_FUNCTIONS,
   PAU_MAX_SLIPPAGE_FUNCTIONS,
@@ -522,6 +527,9 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
     // Parameters whose value is a token amount this build cannot scale. Named
     // once, in one line, rather than by repeating the argument list.
     const scaleNotes: string[] = []
+    // Facts the arguments fix that their values alone do not show.
+    const derived: string[] = []
+    const addressParam = PAU_BYTES32_ADDRESS_PARAMS[key]
 
     for (let i = 0; i < inputs.length; i++) {
       const input = inputs[i]
@@ -555,6 +563,26 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
       }
 
       parameters.push({ name, type: input.type, value: renderValue(input, raw) })
+
+      // A bytes32 that carries an address: the address in its low 20 bytes,
+      // as its own row, when the high 12 bytes are zero.
+      const address = addressParam?.paramIndex === i ? bytes32LowAddress(raw) : null
+      if (addressParam && address) {
+        parameters.push({ name: addressParam.name, type: 'address', value: address })
+        derived.push(`${addressParam.name} is the address in the low 20 bytes of ${name}.`)
+      }
+    }
+
+    if (key === PAU_CCTP_TRANSFER_FUNCTION) {
+      const table = findPauControllerTable(this.tables, controller)
+      const read = table?.wires.find(
+        candidate =>
+          candidate.facet.toLowerCase() === wire.facet.toLowerCase() &&
+          candidate.signature === PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE
+      )
+      derived.push(
+        ...describeCctpTransfer(this.network, wire.facetName, wire.signature, args, read?.callSelector ?? null)
+      )
     }
 
     // Re-encode against the bytes the facet receives. The selector swap is the
@@ -587,6 +615,7 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
       explanation:
         context +
         (note ? `\n${note}\n` : '') +
+        (derived.length > 0 ? `\n${derived.join(' ')}\n` : '') +
         (exchangeRate ? `\n${exchangeRate.stored}\n` : '') +
         (scaleNotes.length > 0
           ? `\n${scaleNotes.map(note => `${note}.`).join(' ')}\n`
