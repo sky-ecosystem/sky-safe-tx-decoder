@@ -136,8 +136,11 @@ describe('setPreSignature with a verified order', () => {
       { label: 'Receiver', value: `${SYNTHETIC_SAFE} (the owner)` },
       { label: 'Valid until', value: '1 Jan 2030, 00:00 UTC' },
       { label: 'Owner', value: SYNTHETIC_SAFE },
+      { label: 'CoW Explorer', value: `https://explorer.cow.fi/orders/${built.uid}` },
     ])
-    expect(node.hashes).toEqual([{ label: 'Order digest', value: built.digest }])
+    // The digest is in the details, first, and not in the default view.
+    expect(node.hashes).toBeUndefined()
+    expect(node.detailRows![0]).toEqual({ label: 'Order digest', value: built.digest })
     expect(node.warnings ?? []).toEqual([])
     expect(treeFindings({ main: node }).high).toHaveLength(0)
     expect(node.detailRows!.find(r => r.label === 'App data')!.value).toBe(built.order.appData)
@@ -213,6 +216,7 @@ describe('setPreSignature with a verified order', () => {
     const built = buildCowOrder({ owner: SYNTHETIC_SAFE, buyToken: COW_NATIVE_ETH, buyAmount: 2n * 10n ** 18n }, 8453)
     const { node, calls } = await decodeAndResolve(built.presign(), { [built.uid]: built.api }, { network: 'base' })
     expect(calls[0]).toBe(`https://api.cow.fi/base/api/v1/orders/${built.uid}`)
+    expect(row(node, 'CoW Explorer')).toBe(`https://explorer.cow.fi/base/orders/${built.uid}`)
     expect(node.warnings ?? []).toEqual([])
     expect(row(node, 'Buys at least')).toBe('2 ETH')
   })
@@ -248,9 +252,9 @@ describe('when the order cannot be verified', () => {
         value:
           'The order details are not in this transaction. The CoW API did not return them. Check the order in CoW Explorer before signing.',
       },
-      { label: 'CoW Explorer', value: `https://explorer.cow.fi/orders/${built.uid}` },
       { label: 'Valid until', value: '1 Jan 2030, 00:00 UTC' },
       { label: 'Owner', value: SYNTHETIC_SAFE },
+      { label: 'CoW Explorer', value: `https://explorer.cow.fi/orders/${built.uid}` },
     ])
     expect(node.warnings ?? []).toEqual([])
     expect(node.riskLevel).toBe('low')

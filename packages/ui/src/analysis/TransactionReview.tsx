@@ -148,9 +148,13 @@ function NestedCallList({ calls }: { calls: DecodedFunction[] }) {
  * parameters and the raw calldata are under Details. A call without a plain
  * title (for example a PAU Controller call) keeps its original layout.
  */
+/** A CoW Explorer order page, the only URL a CoW card renders as a link. */
+const COW_EXPLORER_URL = /^https:\/\/explorer\.cow\.fi\/(?:base\/|sepolia\/)?orders\/0x[0-9a-fA-F]{112}$/;
+
 /**
- * The address in a "Signed by" row. Without an address-book label, it says so
- * next to the address. Other rows keep the shared Address behaviour.
+ * The address in a "Signed by" row, and in the Receiver row of a CoW order
+ * when the receiver is not the owner. Without an address-book label, it says
+ * so next to the address. Other rows keep the shared Address behaviour.
  */
 function SignerAddress({ address }: { address: string }) {
   useAddressTagsVersion();
@@ -215,11 +219,15 @@ function NestedCallCard({ call, label }: { call: DecodedFunction; label: string 
                 <td className="pr-3 py-0.5 text-gray-600 whitespace-nowrap">{row.label}</td>
                 <td className="py-0.5 break-all">
                   {/^0x[0-9a-fA-F]{40}$/.test(row.value) ? (
-                    row.label === 'Signed by' ? (
+                    row.label === 'Signed by' || (call.cowOrder && row.label === 'Receiver') ? (
                       <SignerAddress address={row.value} />
                     ) : (
                       <Address address={row.value} />
                     )
+                  ) : call.cowOrder && row.label === 'CoW Explorer' && COW_EXPLORER_URL.test(row.value) ? (
+                    <a href={row.value} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
+                      {row.value}
+                    </a>
                   ) : (
                     <AddressHighlighter text={row.value} />
                   )}

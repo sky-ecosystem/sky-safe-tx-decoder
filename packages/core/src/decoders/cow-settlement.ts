@@ -207,10 +207,12 @@ export function decodeCowSettlementNode(call: TreeCallInput, ctx: TreeContext): 
     })
   }
   rows.push(...senderRows(ctx))
+  // A signer opens the order in CoW Explorer. The digest stays in the details.
+  rows.push({ label: 'CoW Explorer', value: cowExplorerUrl(ctx.network, uid) })
 
   node.title = baseTitle(action, actor)
   node.rows = rows
-  node.hashes = [{ label: 'Order digest', value: parts.digest }]
+  node.detailRows = [{ label: 'Order digest', value: parts.digest }]
   node.cowOrder = {
     action,
     uid,
@@ -450,7 +452,6 @@ function tokenDetail(token: Address): string {
 /** State a lookup result on its node. */
 export function applyCowLookup(node: DecodedFunction, claim: CowOrderClaim, result: CowOrderLookup, network: string): void {
   const base = claim.baseRows
-  const explorer = { label: 'CoW Explorer', value: cowExplorerUrl(network, claim.uid) }
 
   if (result.status === 'unavailable') {
     node.rows = [
@@ -459,7 +460,6 @@ export function applyCowLookup(node: DecodedFunction, claim: CowOrderClaim, resu
         value:
           'The order details are not in this transaction. The CoW API did not return them. Check the order in CoW Explorer before signing.',
       },
-      explorer,
       ...base,
     ]
     node.detailRows = [...(node.detailRows ?? []), { label: 'CoW API response', value: result.reason }]
@@ -472,7 +472,7 @@ export function applyCowLookup(node: DecodedFunction, claim: CowOrderClaim, resu
       'high',
       '⚠️ The CoW API returned an order that does not match this orderUid. Check the order in CoW Explorer before signing.'
     )
-    node.rows = [explorer, ...base]
+    node.rows = [...base]
     node.detailRows = [...(node.detailRows ?? []), { label: 'CoW API response', value: result.reason }]
     return
   }
@@ -504,7 +504,6 @@ export function applyCowLookup(node: DecodedFunction, claim: CowOrderClaim, resu
     { label: 'App data', value: order.appData },
     { label: 'Sell token balance', value: order.sellTokenBalance },
     { label: 'Buy token balance', value: order.buyTokenBalance },
-    explorer,
   ]
   // The verified addresses go through the address book check.
   node.parameters = [

@@ -106,7 +106,7 @@ The order's tokens, amounts and receiver are not in the transaction. `resolveCow
 
 | Result | What the card shows | Rating |
 | --- | --- | --- |
-| All three match | The order: amounts, receiver, partially fillable. Details: kind, tokens, app data, balances, fee 0, the CoW Explorer URL. | none |
+| All three match | The order: amounts, receiver, partially fillable, and the CoW Explorer URL. Details: the order digest, kind, tokens, app data, balances, fee 0. | none |
 | Request failed, 404, non-2xx, or not a valid order | "The order details are not in this transaction. The CoW API did not return them. Check the order in CoW Explorer before signing." and the CoW Explorer URL. The reason is in the details. | none |
 | A field does not match | "⚠️ The CoW API returned an order that does not match this orderUid. Check the order in CoW Explorer before signing." and the CoW Explorer URL. The card does not show any field from the API order. The reason is in the details. | high |
 
@@ -135,12 +135,13 @@ Amount wording, from the trade limits above:
 - A non-zero fee adds "plus a fee of F" to the sell side of the title, and a Fee row. A partially fillable order says "at most F".
 - Amounts use the readable-amount helper with every digit. A token outside the built-in token list shows its raw amount, and its full address in the row.
 - `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` reads as "ETH".
-- Receiver: the owner's full address with "(the owner)" when the receiver is `address(0)` or the owner. Otherwise the receiver's full address, with its address-book result.
+- Receiver: the owner's full address with "(the owner)" when the receiver is `address(0)` or the owner. Otherwise the receiver's full address, with its address-book result. The web UI shows "Not in your address book" beside a receiver other than the owner that has no address-book label. The CLI prints "(no label in the address book)".
 - Partially fillable, when true: "yes. The amounts are limits. The price is the ratio of the two amounts."
 - Valid until: the date in UTC. When the date has passed: "The date has passed. GPv2Settlement does not settle the order after this date."
 - Owner: the full address from the uid.
 - When the sender is not the owner: a Result row, "The call reverts. GPv2Settlement accepts setPreSignature only from the order owner." (or invalidateOrder). This is a fact. It does not carry a rating.
-- Order digest: bytes 0 to 31 of the uid, in the shared hash field. Compare it with the order in CoW Explorer.
+- CoW Explorer: the full URL of the order, on every card with a 56-byte uid. The web UI shows it as a link. A signer opens the order there.
+- Order digest: bytes 0 to 31 of the uid, in the details. The CLI prints it with `--details`.
 - The verified sell token, buy token and receiver are address parameters, so the address book check sees them.
 
 An orderUid of any length other than 56 bytes is not decoded. It carries the not-decoded warning, high risk, and the tool does not call the CoW API.
