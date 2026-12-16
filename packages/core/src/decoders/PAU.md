@@ -453,16 +453,18 @@ Other rules:
 
 ### The frozen-table caveat
 
-A decoding carries one warning stating the block its dispatch table was frozen at and that
-nothing checked it against the chain. It is emitted **once for the batch**, not once per call:
+A decoding carries one note stating the block its dispatch table was frozen at and that
+this decoding did not check it against the chain. It is emitted **once for the batch**, not once per call:
 it is the same for every call, and repeating it under each one buried the arguments.
 
 Its opening words are the exported constant `PAU_FROZEN_TABLE_CAVEAT_PREFIX`, and
 `isPauFrozenTableCaveat` recognises it.
 
+The note is not a finding. `hasOwnFinding` and `treeFindings` (`tree-common.ts`) skip it, so neither the CLI verdict nor the web UI verdict counts it.
+
 | Surface | Behaviour |
 | --- | --- |
-| CLI | shows the caveat. It makes no network calls, so nothing else reports freshness. |
+| CLI | shows the caveat as a plain note, without the warning icon. It makes no network calls, so this note is the only freshness statement. |
 | Web UI | filters the caveat out. The live check reports freshness: a verified result renders nothing, and the other two states render a banner. |
 
 A MultiSend that carries several `call`s to the agent is several decodings, one per entry. The CLI prints the caveat once for each entry.

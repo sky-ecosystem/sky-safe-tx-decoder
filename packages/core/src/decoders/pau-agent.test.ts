@@ -21,6 +21,7 @@ import { encodeAbiParameters, encodeFunctionData, getAddress, parseAbi } from 'v
 import { decodeMultiSend } from '../security/multisend-decoder.js';
 import { PAUAdministeredAgentDecoder, createPauAgentDecoders } from './pau-agent.js';
 import { isPauFrozenTableCaveat } from './pau-common.js';
+import { hasOwnFinding, treeFindings } from './tree-common.js';
 import { findForwardedCalls, isCallFullyDecoded } from '../utils/forwarded-calls.js';
 
 const GROVE_AGENT = '0xdBD17832df0e57b1732cE1C84c652E820e549BAa';
@@ -126,6 +127,16 @@ function agentCallFromFixture(name: string): Hex {
   if (!agentCall) throw new Error(`${name}: no call to ${GROVE_AGENT}`);
   return agentCall.data;
 }
+
+describe('the frozen table note on the Grove fixtures', () => {
+  it('is not a finding on any fixture', () => {
+    for (const name of ALL_FIXTURES) {
+      const decoded = decoder.decode(agentCallFromFixture(name));
+      expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat), name).toHaveLength(1);
+      expect(treeFindings(decoded), name).toEqual({ high: [], medium: [] });
+    }
+  });
+});
 
 describe('PAUAdministeredAgentDecoder.canDecode', () => {
   it('claims a batchCall to its own agent', () => {
@@ -1126,6 +1137,29 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
         calldata: CALLS.subscribe,
       },
     ]);
+  });
+
+  it('counts no finding for a decoded PAU batch, so the verdict shows zero warnings', () => {
+    // The UI verdict and the CLI verdict both count treeFindings. The frozen
+    // table note is on the batch, and the CLI prints it, but it is not a finding.
+    const decoded = second.decode(
+      batchCall(Object.values(CALLS).map(data => ({ target: SECOND_CONTROLLER, data })))
+    );
+    expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat)).toHaveLength(1);
+    expect(treeFindings(decoded)).toEqual({ high: [], medium: [] });
+    expect(hasOwnFinding(decoded.main)).toBe(false);
+  });
+
+  it('still counts a real finding beside the frozen table note', () => {
+    const decoded = second.decode(
+      batchCall([
+        { target: SECOND_CONTROLLER, data: CALLS.transferAsset },
+        { target: SECOND_CONTROLLER, data: setMaxExchangeRate(OSERO_VAULT, 10n ** 18n, 0n) },
+      ])
+    );
+    const findings = treeFindings(decoded);
+    expect(findings.high).toEqual([]);
+    expect(findings.medium.map(call => call.name)).toEqual(['batchCall', 'setMaxExchangeRate']);
   });
 
   /** AdministeredAgent.call(SECOND_CONTROLLER, data). */

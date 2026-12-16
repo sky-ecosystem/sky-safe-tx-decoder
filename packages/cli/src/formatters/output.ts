@@ -14,7 +14,7 @@ import type {
   NestedSafeHashResult,
   EmbeddedSafeTransactionReview,
 } from '@shield3/sky-safe-core';
-import { findForwardedCalls, getAddressTag, isApiFallbackSentinel } from '@shield3/sky-safe-core';
+import { findForwardedCalls, getAddressTag, isApiFallbackSentinel, isPauFrozenTableCaveat } from '@shield3/sky-safe-core';
 import type { Address } from 'viem';
 import { getAddress } from 'viem';
 
@@ -380,6 +380,11 @@ function printDecodedFunction(func: DecodedFunction, index: number): void {
   // Print function-specific warnings
   if (func.warnings && func.warnings.length > 0) {
     for (const warning of func.warnings) {
+      // The PAU frozen-table note is not a finding. It prints as a plain note.
+      if (isPauFrozenTableCaveat(warning)) {
+        console.log(`${prefix}${chalk.dim(warning)}`);
+        continue;
+      }
       // Decoders often start a warning with the emoji already. Do not print it twice.
       const marked = warning.startsWith('⚠️') ? warning : `⚠️  ${warning}`;
       console.log(`${prefix}${chalk.yellow(marked)}`);
