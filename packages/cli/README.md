@@ -67,6 +67,10 @@ sky-safe verify \
 The approved hash is the `safeTxHash` the tool computed. If it does not match the
 one the Safe API reported, the nested hashes are withheld.
 
+### CoW Protocol orders
+
+For a GPv2Settlement `setPreSignature` or `invalidateOrder` call, `verify` reads the order from the CoW API, `https://api.cow.fi`, in API mode and in `--file` mode. The request sends the orderUid. The order shows only when its EIP-712 digest equals the digest in the orderUid. See [`COW.md`](../core/src/decoders/COW.md).
+
 ## Output
 
 The tool displays:

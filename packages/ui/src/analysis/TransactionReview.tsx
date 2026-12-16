@@ -117,7 +117,7 @@ function DecodedParamList({
  * The warnings a decoding carries, minus the PAU frozen-table caveat.
  *
  * That caveat says the dispatch table was not checked against the chain. It is
- * correct for the CLI, which makes no network calls, and wrong here: this app
+ * correct for the CLI, which does not call an RPC node, and wrong here: this app
  * always runs the live check and surfaces the two problem states itself (a
  * verified result renders nothing).
  */
@@ -878,7 +878,7 @@ function TransactionReviewBody({
   // confident WRONG label rather than a missing one, and one eth_call is what
   // turns that into a loud failure. When the call cannot be made the decoding
   // still renders, with the frozen-at block stated — which is also the CLI's
-  // permanent behaviour, since the CLI makes no network calls at all.
+  // permanent behaviour, since the CLI does not call an RPC node.
   useEffect(() => {
     setPauChecks({ txKey: analyzed, results: {}, pending: {} });
 

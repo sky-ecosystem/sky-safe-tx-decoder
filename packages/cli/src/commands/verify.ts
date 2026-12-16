@@ -36,6 +36,7 @@ import {
   treeFindings,
   findEmbeddedSafeTransactions,
   resolveTypedSignatures,
+  resolveCowOrders,
 } from '@shield3/sky-safe-core';
 import { isCallFullyDecoded } from '@shield3/sky-safe-core';
 import type {
@@ -64,11 +65,12 @@ decoderRegistry.register(new LockstakeEngineDecoder());
 decoderRegistry.register(new SPBEAMDecoder());
 decoderRegistry.register(new StUsdsRateSetterDecoder());
 decoderRegistry.register(new PASConfiguratorDecoder());
-// One per PAU AdministeredAgent. The CLI makes no network calls, so the PAU
+// One per PAU AdministeredAgent. The CLI does not call an RPC node, so the PAU
 // decoder here always reports its dispatch table as frozen and unverified.
 for (const decoder of createPauAgentDecoders()) decoderRegistry.register(decoder);
-// Morpho Bundler3, 1inch AggregationRouterV6 and the UsdsPsmWrapper. Bundler3
-// decodes every level of a bundle. See packages/core/src/decoders/MORPHO-1INCH.md.
+// Morpho Bundler3, 1inch AggregationRouterV6, the UsdsPsmWrapper, MCD Jug and
+// CoW Protocol GPv2Settlement. Bundler3 decodes every level of a bundle. See
+// packages/core/src/decoders/MORPHO-1INCH.md and COW.md.
 for (const decoder of createCallTreeDecoders()) decoderRegistry.register(decoder);
 
 interface VerifyOptions {
@@ -261,8 +263,9 @@ export function createVerifyCommand(): Command {
         // The Safe this transaction belongs to.
         const txSafe = (options.file ? tx.safe : options.address!) as Address;
 
-        // Decode once, with the Safe as the sender, and recover any signed
-        // orders. Everything below reads these decodings.
+        // Decode once, with the Safe as the sender, recover any signed orders
+        // and verify any CoW order against the CoW API. Everything below reads
+        // these decodings.
         let topDecoded: DecodedTransactionData | undefined;
         let entryDecoded: Array<DecodedTransactionData | undefined> = [];
         if (tx.data && tx.data !== '0x') {
@@ -279,6 +282,7 @@ export function createVerifyCommand(): Command {
             topDecoded = decodeBuiltIn(tx.to, tx.data as Hex, options.network, { executor: txSafe, safe: txSafe });
           }
         }
+        await Promise.all([topDecoded, ...entryDecoded].map((decoded) => resolveCowOrders(decoded, options.network)));
         for (const decoded of [topDecoded, ...entryDecoded]) await resolveTypedSignatures(decoded, options.network);
         const trees = topDecoded
           ? [{ decoded: topDecoded }]
