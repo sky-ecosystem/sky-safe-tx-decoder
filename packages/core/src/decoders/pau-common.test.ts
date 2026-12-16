@@ -207,10 +207,87 @@ describe('the frozen table for Controller 0x24169Afb34fAe4D4356BC54Bd80319131e35
     '0x24169Afb34fAe4D4356BC54Bd80319131e35ca38'
   )!;
 
-  it('holds the 35 call selectors read from the Controller', () => {
-    // 15 from AAVE_FACET and USDS_FACET, 20 from PSM_FACET and ERC4626_FACET,
-    // which were wired at block 26176894.
-    expect(second.wires).toHaveLength(35);
+  it('holds the 55 call selectors read from the Controller', () => {
+    // 15 from AAVE_FACET and USDS_FACET. 20 from PSM_FACET and ERC4626_FACET,
+    // wired at block 26176894. 10 from CCTP_FACET, wired at block 26478415.
+    // 10 from TRANSFER_ASSET_FACET and NFAT_PRIME_FACET, wired at block 26594622.
+    expect(second.wires).toHaveLength(55);
+  });
+
+  /**
+   * The 20 call selectors reported in issue #23, pinned as literals from the
+   * issue table. Each row is call selector, delegate selector, signature.
+   */
+  const ADDED_IN_ISSUE_23 = [
+    {
+      facet: '0x4DA7608C331b8f135df5b985018933780eCd089D',
+      facetName: 'TransferAssetFacet',
+      integrationId: '0x5452414e534645525f41535345545f4641434554000000000000000000000000',
+      integrationLabel: 'TRANSFER_ASSET_FACET',
+      wires: [
+        ['0x18cb1daf', '0xa7811f56', 'getTransferRateLimitKey(address,address)'],
+        ['0x56ebb17a', '0xbeabacc8', 'transfer(address,address,uint256)'],
+        ['0xc58a1a66', '0xffa1ad74', 'VERSION()'],
+      ],
+    },
+    {
+      facet: '0xADf62692340e46EF90336f2e75ce3b37f1148873',
+      facetName: 'CCTPFacet',
+      integrationId: '0x434354505f464143455400000000000000000000000000000000000000000000',
+      integrationLabel: 'CCTP_FACET',
+      wires: [
+        ['0x2c7389a0', '0x62cef4b9', 'DESTINATION_CALLER()'],
+        ['0x3520c914', '0x3e413bee', 'usdc()'],
+        ['0x3c7020e9', '0xa24e0ef5', 'getDomainParameters(uint32)'],
+        ['0x6969ad0b', '0x0f32bb10', 'setDomainParameters(uint32,bytes32,uint32,uint32)'],
+        ['0x75ef4015', '0x5bd0f214', 'MIN_FINALITY_THRESHOLD()'],
+        ['0x87bd715a', '0xffa1ad74', 'VERSION()'],
+        ['0x9bbb03f2', '0x127febbd', 'toCCTPRateLimitKey()'],
+        ['0xb2a4d06f', '0x845da79b', 'getToDomainRateLimitKey(uint32)'],
+        ['0xd82592c1', '0xb9bbdcf2', 'transfer(uint256,uint32,uint64)'],
+        ['0xf9b8d11c', '0xe3329e32', 'cctp()'],
+      ],
+    },
+    {
+      facet: '0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8',
+      facetName: 'NFATPrimeFacet',
+      integrationId: '0x4e4641545f5052494d455f464143455400000000000000000000000000000000',
+      integrationLabel: 'NFAT_PRIME_FACET',
+      wires: [
+        ['0x43f7b5f5', '0x180c92e7', 'getWithdrawRateLimitKey(address)'],
+        ['0x440a8b3b', '0xacc10f11', 'collect(address,uint256,uint256)'],
+        ['0x9027aa28', '0xffa1ad74', 'VERSION()'],
+        ['0xba6cfa89', '0xf3fef3a3', 'withdraw(address,uint256)'],
+        ['0xe2f5e974', '0xd0804281', 'subscribe(address,uint256,bytes)'],
+        ['0xe952141a', '0xdf897ee4', 'getSubscribeRateLimitKey(address,address)'],
+        ['0xf348434d', '0x5285d449', 'getCollectRateLimitKey(address)'],
+      ],
+    },
+  ] as const;
+
+  it('maps the 20 call selectors from issue #23 to their facets and functions', () => {
+    let count = 0;
+    for (const { facet, facetName, integrationId, integrationLabel, wires } of ADDED_IN_ISSUE_23) {
+      for (const [callSelector, delegateSelector, signature] of wires) {
+        const wire = findPauWire(second, callSelector)!;
+        expect(wire, callSelector).toBeDefined();
+        expect(wire.facet).toBe(facet);
+        expect(wire.facetName).toBe(facetName);
+        expect(wire.delegateSelector).toBe(delegateSelector);
+        expect(wire.signature).toBe(signature);
+        expect(wire.integrationId).toBe(integrationId);
+        expect(wire.integrationLabel).toBe(integrationLabel);
+        count++;
+      }
+    }
+    expect(count).toBe(20);
+  });
+
+  it('does not wire any issue #23 call selector on the Grove Controller', () => {
+    const grove = findPauControllerTable(PAU_DISPATCH_TABLES, GROVE_CONTROLLER)!;
+    for (const { wires } of ADDED_IN_ISSUE_23) {
+      for (const [callSelector] of wires) expect(findPauWire(grove, callSelector)).toBeUndefined();
+    }
   });
 
   /** Pinned as literals, for the same reason as the Grove entries above. */
