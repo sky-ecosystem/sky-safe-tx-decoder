@@ -144,7 +144,10 @@ function baseTitle(action: CowOrderClaim['action'], actor: string, reverts: bool
   }
   if (action === 'presign') return `${actor} pre-signs a CoW Protocol order.`
   if (action === 'unsign') return `${actor} removes its pre-signature from a CoW Protocol order.`
-  return `${actor} cancels a CoW Protocol order: GPv2Settlement marks the order as filled and does not settle it.`
+  // GPv2Settlement.sol line 255 sets filledAmount to the maximum uint256.
+  // Only freeFilledAmountStorage (lines 264-269 and 478-491) resets it, and
+  // only after validTo has passed, when settle rejects the order (line 353).
+  return `${actor} cancels a CoW Protocol order. The cancellation is permanent.`
 }
 
 /** Decode a call to GPv2Settlement as a tree node. */
@@ -215,17 +218,9 @@ export function decodeCowSettlementNode(call: TreeCallInput, ctx: TreeContext): 
     { label: 'Valid until', value: validUntil },
     { label: 'Owner', value: parts.owner },
   ]
-  // GPv2Signing.sol line 82 and GPv2Settlement.sol line 253.
+  // GPv2Signing.sol line 82 and GPv2Settlement.sol line 253. The title
+  // states that the call reverts.
   const reverts = !!ctx.executor && !ownerIsSender
-  if (reverts) {
-    rows.push({
-      label: 'Revert reason',
-      value:
-        action === 'invalidate'
-          ? 'GPv2Settlement accepts invalidateOrder only from the order owner.'
-          : 'GPv2Settlement accepts setPreSignature only from the order owner.',
-    })
-  }
   rows.push(...senderRows(ctx))
   // A signer opens the order in CoW Explorer. The digest stays in the details.
   rows.push({ label: 'CoW Explorer', value: cowExplorerUrl(ctx.network, uid) })

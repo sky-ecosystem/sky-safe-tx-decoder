@@ -128,7 +128,7 @@ The title is one sentence, except for a call that reverts, which adds "The call 
 | `setPreSignature(uid, true)`, otherwise | "The Safe pre-signs a CoW Protocol order." |
 | any call, the sender is not the owner | "The Safe calls setPreSignature for a CoW Protocol order owned by another address. The call reverts." (or invalidateOrder) |
 | `setPreSignature(uid, false)` | "The Safe removes its pre-signature from a CoW Protocol order." |
-| `invalidateOrder(uid)` | "The Safe cancels a CoW Protocol order: GPv2Settlement marks the order as filled and does not settle it." |
+| `invalidateOrder(uid)` | "The Safe cancels a CoW Protocol order. The cancellation is permanent." |
 
 Amount wording, from the trade limits above:
 
@@ -146,7 +146,8 @@ Amount wording, from the trade limits above:
 - Partially fillable, when true: "yes. The amounts are limits." The rate row states the limit price.
 - Valid until: the date in UTC. When the date has passed: "The date has passed. GPv2Settlement does not settle the order after this date."
 - Owner: the full address from the uid.
-- When the sender is not the owner: the title states that the call reverts, and a Revert reason row says "GPv2Settlement accepts setPreSignature only from the order owner." (or invalidateOrder). Source: `mixins/GPv2Signing.sol` line 82 and `GPv2Settlement.sol` line 253. It does not carry a rating.
+- When the sender is not the owner: the title states that the call reverts. Source: `mixins/GPv2Signing.sol` line 82 and `GPv2Settlement.sol` line 253. It does not carry a rating.
+- `invalidateOrder` is permanent. `GPv2Settlement.sol` line 255 sets `filledAmount[orderUid]` to the maximum uint256. Only `freeFilledAmountStorage` sets it back to 0 (lines 264 to 269 and 478 to 491), and only for an order whose `validTo` has passed. `settle` rejects such an order (line 353). Line numbers are for the Ethereum mainnet source. The Base source has the same logic.
 - CoW Explorer: the full URL of the order, on every card with a 56-byte uid. The web UI shows it as a link.
 - Order digest: bytes 0 to 31 of the uid, in the details. The CLI prints it with `--details`.
 - The verified sell token, buy token and receiver are address parameters, so the address book check sees them.

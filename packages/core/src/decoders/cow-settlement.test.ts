@@ -264,7 +264,7 @@ describe('setPreSignature(false) and invalidateOrder', () => {
   it('states a cancellation', async () => {
     const built = buildCowOrder({ owner: SYNTHETIC_SAFE })
     const { node } = await decodeAndResolve(built.invalidate(), { [built.uid]: built.api })
-    expect(node.title).toBe('The Safe cancels a CoW Protocol order: GPv2Settlement marks the order as filled and does not settle it.')
+    expect(node.title).toBe('The Safe cancels a CoW Protocol order. The cancellation is permanent.')
     expect(node.signature).toBe('invalidateOrder(bytes)')
   })
 })
@@ -371,7 +371,7 @@ describe('orderUid checks from calldata', () => {
     const { node } = await decodeAndResolve(built.presign(), { [built.uid]: built.api })
     expect(node.title).toBe('The Safe calls setPreSignature for a CoW Protocol order owned by another address. The call reverts.')
     expect(row(node, 'Owner')).toBe(other)
-    expect(row(node, 'Revert reason')).toBe('GPv2Settlement accepts setPreSignature only from the order owner.')
+    expect((node.rows ?? []).map(r => r.label)).not.toContain('Revert reason')
     expect(node.warnings ?? []).toEqual([])
     expect(node.riskLevel).toBe('low')
   })
@@ -381,7 +381,7 @@ describe('orderUid checks from calldata', () => {
     const built = buildCowOrder({ owner: other })
     const { node } = await decodeAndResolve(built.invalidate(), {})
     expect(node.title).toBe('The Safe calls invalidateOrder for a CoW Protocol order owned by another address. The call reverts.')
-    expect(row(node, 'Revert reason')).toBe('GPv2Settlement accepts invalidateOrder only from the order owner.')
+    expect((node.rows ?? []).map(r => r.label)).not.toContain('Revert reason')
     expect(node.warnings ?? []).toEqual([])
   })
 
