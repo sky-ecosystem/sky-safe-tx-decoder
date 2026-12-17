@@ -13,10 +13,15 @@ import { describe, it, expect } from 'vitest';
 import type { Hex } from 'viem';
 import {
   comparePauDispatch,
+  describeCctpDomain,
+  describeCctpTransfer,
   describeMaxExchangeRate,
   describeMaxSlippage,
   describePauDispatchMismatch,
+  describePsmUsdsSpent,
   findPauControllerTable,
+  isPauFrozenTableCaveat,
+  pauFrozenTableCaveat,
   findPauWire,
   readPauAmount,
   type PauWire,
@@ -32,7 +37,7 @@ const groveTable = findPauControllerTable(PAU_DISPATCH_TABLES, GROVE_CONTROLLER)
 
 describe('describeMaxSlippage', () => {
   it('reads 0.999e18 as a 0.1% tolerance, not 99.9% slippage', () => {
-    const reading = describeMaxSlippage(999000000000000000n);
+    const reading = describeMaxSlippage(999000000000000000n, 'deposits');
     expect(reading.value).toBe('999000000000000000');
     expect(reading.meaning).toContain('at least 99.9% of the expected amount');
     expect(reading.meaning).toContain('The tolerance is 0.1%.');
@@ -41,24 +46,31 @@ describe('describeMaxSlippage', () => {
   });
 
   it('reads 1e18 as no slippage allowed', () => {
-    const reading = describeMaxSlippage(1000000000000000000n);
+    const reading = describeMaxSlippage(1000000000000000000n, 'deposits');
     expect(reading.value).toBe('1000000000000000000');
     expect(reading.meaning).toContain('The setting does not allow slippage.');
     expect(reading.short).toBe('an exact match of the expected amount');
   });
 
   it('reads 0 as the unconfigured state, not zero tolerance', () => {
-    const reading = describeMaxSlippage(0n);
+    const reading = describeMaxSlippage(0n, 'deposits');
     expect(reading.value).toBe('0');
-    expect(reading.meaning).toBe('The value 0 is the unset state.');
-    expect(reading.warning).toBe(
-      '⚠️ A max slippage of 0 does not mean zero tolerance. Operations that read it revert.'
-    );
+    expect(reading.row).toBe('0');
+    expect(reading.warning).toBe('⚠️ With max slippage 0, deposits through the Controller revert.');
     expect(reading.short).toBe('0, the unset state');
+    expect(describeMaxSlippage(0n, 'addLiquidity and removeLiquidity').warning).toBe(
+      '⚠️ With max slippage 0, addLiquidity and removeLiquidity through the Controller revert.'
+    );
+  });
+
+  it('states the value and its meaning in one row', () => {
+    expect(describeMaxSlippage(999000000000000000n, 'deposits').row).toBe(
+      '999000000000000000. The result must be at least 99.9% of the expected amount. The tolerance is 0.1%.'
+    );
   });
 
   it('warns when the value is above 1e18, which reverts every call', () => {
-    const reading = describeMaxSlippage(1000000000000000001n);
+    const reading = describeMaxSlippage(1000000000000000001n, 'deposits');
     expect(reading.warning).toBe(
       '⚠️ A max slippage above 1e18 requires more than the expected amount. Operations that read it can revert.'
     );
@@ -66,25 +78,25 @@ describe('describeMaxSlippage', () => {
 
   it('states the percentage exactly, without rounding', () => {
     // A truncating rendering showed 1e18 - 1 as a 0% tolerance.
-    const nearlyExact = describeMaxSlippage(999999999999999999n);
+    const nearlyExact = describeMaxSlippage(999999999999999999n, 'deposits');
     expect(nearlyExact.short).toBe('a 0.0000000000000001% tolerance');
     expect(nearlyExact.meaning).toBe(
       'The result must be at least 99.9999999999999999% of the expected amount. ' +
         'The tolerance is 0.0000000000000001%.'
     );
-    const tiny = describeMaxSlippage(1n);
+    const tiny = describeMaxSlippage(1n, 'deposits');
     expect(tiny.meaning).toBe(
       'The result must be at least 0.0000000000000001% of the expected amount. ' +
         'The tolerance is 99.9999999999999999%.'
     );
-    expect(describeMaxSlippage(10n ** 11n - 1n).meaning).toContain('at least 0.0000099999999999%');
-    expect(describeMaxSlippage(10n ** 18n + 1n).short).toBe('100.0000000000000001% of the expected amount');
-    expect(describeMaxSlippage(995000000000000000n).short).toBe('a 0.5% tolerance');
+    expect(describeMaxSlippage(10n ** 11n - 1n, 'deposits').meaning).toContain('at least 0.0000099999999999%');
+    expect(describeMaxSlippage(10n ** 18n + 1n, 'deposits').short).toBe('100.0000000000000001% of the expected amount');
+    expect(describeMaxSlippage(995000000000000000n, 'deposits').short).toBe('a 0.5% tolerance');
   });
 
   it('keeps the full raw integer for every case', () => {
     for (const value of [0n, 1n, 999000000000000000n, 10n ** 18n, 10n ** 18n + 1n]) {
-      expect(describeMaxSlippage(value).value).toBe(value.toString());
+      expect(describeMaxSlippage(value, 'deposits').value).toBe(value.toString());
     }
   });
 });
@@ -492,5 +504,64 @@ describe('comparePauDispatch', () => {
     expect(text).toContain('0x73d76dbe');
     expect(text).toContain('0xdeadbeef');
     expect(text).not.toContain('…');
+  });
+});
+
+describe('describeCctpDomain', () => {
+  it('names a domain on Circle\'s list', () => {
+    expect(describeCctpDomain(6)).toEqual({
+      phrase: 'Base (CCTP domain 6)',
+      row: '6 (Base)',
+      short: 'Base',
+    });
+    expect(describeCctpDomain(0).phrase).toBe('Ethereum (CCTP domain 0)');
+    expect(describeCctpDomain(37).row).toBe('37 (X Layer)');
+  });
+
+  it('states the number alone for a domain not on the list', () => {
+    expect(describeCctpDomain(99)).toEqual({
+      phrase: 'CCTP domain 99',
+      row: '99',
+      short: 'CCTP domain 99',
+    });
+    // Noble is CCTP V1 only. CCTPFacet uses CCTP V2.
+    expect(describeCctpDomain(4).row).toBe('4');
+  });
+});
+
+describe('describeCctpTransfer', () => {
+  it('states the recipient read and the fee cap', () => {
+    const cctp = describeCctpTransfer('ethereum', [250000000000n, 6, 5n]);
+    expect(cctp.recipient).toBe(
+      'The call does not carry the recipient. Before signing, read the recipient for Base with ' +
+        'getDomainParameters(6) on the PAU Controller.'
+    );
+    expect(cctp.fees).toBe('At most 5 basis points of the amount. That is at most 125 USDC for this transfer.');
+  });
+
+  it('names an unknown domain by number', () => {
+    expect(describeCctpTransfer('ethereum', [1n, 99, 0n]).recipient).toBe(
+      'The call does not carry the recipient. Before signing, read the recipient for CCTP domain 99 ' +
+        'with getDomainParameters(99) on the PAU Controller.'
+    );
+  });
+});
+
+describe('describePsmUsdsSpent', () => {
+  it('states the USDS spent as usdcAmount * 1e12', () => {
+    expect(describePsmUsdsSpent('ethereum', 5000000n)).toBe('5 USDS');
+    expect(describePsmUsdsSpent('ethereum', 1000000000000n)).toBe('1,000,000 USDS');
+    expect(describePsmUsdsSpent('ethereum', 1n)).toBe('0.000001 USDS');
+  });
+});
+
+describe('pauFrozenTableCaveat', () => {
+  it('states that the tool did not check the names, and the block', () => {
+    const note = pauFrozenTableCaveat(26644079, '2026-12-16');
+    expect(note).toBe(
+      'The tool did not check the function names against the chain. They come from a table ' +
+        'frozen at block 26644079 (2026-12-16).'
+    );
+    expect(isPauFrozenTableCaveat(note)).toBe(true);
   });
 });

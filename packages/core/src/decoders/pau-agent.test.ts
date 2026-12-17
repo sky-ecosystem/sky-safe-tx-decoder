@@ -256,13 +256,10 @@ describe('the five real Grove transactions', () => {
     );
     expect(row(swap, 'Pool')).toBe(AUSD_USDC_POOL);
     expect(row(swap, 'Minimum out')).toBe('749250000000 raw units of the token received');
-    // maxSlippage does not bound a swap, and the decoder says so.
     expect(row(swap, 'Tick delta')).toBe(
-      '10. The swap price may move at most this many ticks from the time-weighted average price (TWAP). The maxTickDelta stored for the pool caps this value.'
+      '10. The swap price may move at most this many ticks from the time-weighted average price (TWAP).'
     );
-    expect(row(swap, 'Bounds')).toBe(
-      'minAmountOut in this call bounds the output. maxSlippage does not bound the swap.'
-    );
+    expect(rowLabels(swap)).not.toContain('Bounds');
   });
 
   it('decodes nonce 11 — addLiquidity, with its tick and amount tuples', () => {
@@ -474,10 +471,7 @@ describe('setMaxSlippage rendering', () => {
     expect(row(call, 'Max slippage')).toBe(
       '999000000000000000. The result must be at least 99.9% of the expected amount. The tolerance is 0.1%.'
     );
-    expect(row(call, 'Applies to')).toBe(
-      'The setting is keyed by pool, not by token. It applies to addLiquidity and removeLiquidity. ' +
-        'It does not apply to swap.'
-    );
+    expect(row(call, 'Applies to')).toBe('addLiquidity and removeLiquidity in this pool. Not swaps.');
     expect(call.warnings).toEqual([]);
   });
 
@@ -486,11 +480,15 @@ describe('setMaxSlippage rendering', () => {
       batchCall([{ target: GROVE_CONTROLLER, data: setMaxSlippage(0n) }])
     );
     const call = decoded.nested![0]!;
-    expect(paramValue(call, 'maxSlippage')).toContain('unset');
+    expect(paramValue(call, 'maxSlippage')).toBe('0');
+    expect(row(call, 'Max slippage')).toBe('0');
     expect(call.title).toBe(
       'The PAU Controller sets the max slippage of Uniswap v3 AUSD/USDC to 0, the unset state.'
     );
-    expect(call.warnings!.join('\n')).toContain('does not mean zero tolerance');
+    expect(call.warnings).toEqual([
+      '⚠️ With max slippage 0, addLiquidity and removeLiquidity through the Controller revert.',
+    ]);
+    expect(call.riskLevel).toBe('medium');
     // The warning stays on the call, which the renderers show it on, and counts once.
     expect(treeFindings(decoded).medium).toEqual([call]);
   });
@@ -517,9 +515,20 @@ describe('setMaxSlippage rendering', () => {
     expect(call.title).toBe(
       'The PAU Controller sets the max slippage of the aToken in the aToken row to a 0.5% tolerance.'
     );
-    expect(row(call, 'Applies to')).toBe(
-      'The setting is keyed by the aToken, not the underlying token. It applies to deposit.'
-    );
+    expect(row(call, 'Applies to')).toBe('deposit into this aToken.');
+  });
+
+  it('states that Aave deposits revert with max slippage 0', () => {
+    const data = ('0x0c61b8e5' +
+      encodeAbiParameters(
+        [{ type: 'address' }, { type: 'uint256' }],
+        ['0x1111111111111111111111111111111111111111', 0n]
+      ).slice(2)) as Hex;
+    const decoded = decoder.decode(batchCall([{ target: SECOND_CONTROLLER, data }]));
+    const call = decoded.nested![0]!;
+    expect(row(call, 'Max slippage')).toBe('0');
+    expect(call.warnings).toEqual(['⚠️ With max slippage 0, deposits through the Controller revert.']);
+    expect(call.riskLevel).toBe('medium');
   });
 
   it('renders 1e18 as no slippage allowed', () => {
@@ -548,7 +557,21 @@ describe('tick bounds and TWAP windows', () => {
     expect(call.title).toBe(
       'The PAU Controller sets the lower tick bound for liquidity in Uniswap v3 AUSD/USDC to tick -276330.'
     );
-    expect(row(call, 'Tick')).toBe('The bound is a Uniswap v3 tick, not a price. A tick can be negative.');
+    expect(rowLabels(call)).toEqual(['Pool']);
+  });
+
+  it('states what the max tick delta caps', () => {
+    const data = ('0x25eb3da5' +
+      encodeAbiParameters(
+        [{ type: 'address' }, { type: 'uint24' }],
+        [AUSD_USDC_POOL, 200]
+      ).slice(2)) as Hex;
+    const call = decoder.decode(batchCall([{ target: GROVE_CONTROLLER, data }])).nested![0]!;
+    expect(call.signature).toBe('setMaxTickDelta(address,uint24)');
+    expect(call.title).toBe('The PAU Controller sets the max tick delta of Uniswap v3 AUSD/USDC to 200 ticks.');
+    expect(row(call, 'Meaning')).toBe(
+      'The value caps how far the pool price may sit from its time-weighted average price (TWAP) for a swap.'
+    );
   });
 
   it('shows a uint32 TWAP window as its raw value with the type stated', () => {
@@ -679,9 +702,8 @@ describe('the PSM and ERC-4626 facets on the second Controller', () => {
     expect(call.title).toBe(
       'The PAU Controller swaps USDS for 1,000,000 USDC through the Peg Stability Module (PSM).'
     );
-    expect(row(call, 'USDS spent')).toBe(
-      'The USDS spent is usdcAmount * to18ConversionFactor(). usdcAmount is the USDC received, not the USDS spent.'
-    );
+    // PSMFacet.sol line 102: usdcAmount * to18ConversionFactor(), 1e12 for USDC.
+    expect(row(call, 'USDS spent')).toBe('1,000,000 USDS');
     expect(call.riskLevel).toBe('medium');
     expect(decoded.generalWarnings).toBeUndefined();
   });
@@ -790,15 +812,13 @@ describe('the PSM and ERC-4626 facets on the second Controller', () => {
       'The PAU Controller sets the max exchange rate of the ERC-4626 vault in the Vault row to ' +
         '2000000000000000000000000.'
     );
-    expect(row(call, 'Stored rate')).toContain(
-      'stores a max exchange rate of 1e36 * 2000000 / 1000000000000000000 = ' +
-        '2000000000000000000000000, rounded down.'
-    );
+    expect(rowLabels(call)).not.toContain('Stored rate');
     expect(row(call, 'Effect')).toBe(
       'The call does not move funds. The rate caps the assets per share that a deposit into this ' +
         'vault may pay. The rate does not bound withdraw or redeem.'
     );
-    expect(row(call, 'Role')).toBe('The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.');
+    expect(rowLabels(call)).not.toContain('Role');
+    expect(detail(call, 'Role')).toBe('The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.');
     expect(call.warnings).toEqual([]);
     expect(decoded.main.riskLevel).toBe('medium');
   });
@@ -1115,23 +1135,32 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     // The facet burns USDC from the ALMProxy through CCTP.
     expect(call.title).toBe(
       'The PAU Controller burns 10,000 USDC from the ALMProxy through the Cross-Chain Transfer ' +
-        'Protocol (CCTP) to CCTP domain 6.'
+        'Protocol (CCTP) to Base (CCTP domain 6).'
     );
-    expect(row(call, 'Destination domain')).toBe(
-      '6. The value is a CCTP domain identifier, not a chain id.'
-    );
+    expect(row(call, 'Destination domain')).toBe('6 (Base)');
     expect(row(call, 'Recipient')).toBe(
-      'The call does not carry the recipient. The facet reads the mint recipient from the ' +
-        'parameters stored for domain 6. The call reverts if domain 6 does not have a recipient. ' +
-        'Before signing, read getDomainParameters(6) on the PAU Controller through the selector ' +
-        'in the Read selector row to see the recipient.'
+      'The call does not carry the recipient. Before signing, read the recipient for Base with ' +
+        'getDomainParameters(6) on the PAU Controller.'
     );
     expect(row(call, 'Read selector')).toBe('0x3c7020e9 (getDomainParameters)');
     expect(row(call, 'Fees')).toBe(
-      'At most 0 basis points of the amount. That is at most 0 USDC for this transfer. The fee ' +
-        'cap rate must lie within the fee cap rate bounds stored for domain 6.'
+      'At most 0 basis points of the amount. That is at most 0 USDC for this transfer.'
     );
     expect(call.riskLevel).toBe('medium');
+  });
+
+  it('names a CCTP domain that is not on Circle\'s list by its number alone', () => {
+    const data = wired('0xd82592c1', ['uint256', 'uint32', 'uint64'], [10_000_000_000n, 99, 0n]);
+    const { call } = viaBatch(data);
+    expect(call.title).toBe(
+      'The PAU Controller burns 10,000 USDC from the ALMProxy through the Cross-Chain Transfer ' +
+        'Protocol (CCTP) to CCTP domain 99.'
+    );
+    expect(row(call, 'Destination domain')).toBe('99');
+    expect(row(call, 'Recipient')).toBe(
+      'The call does not carry the recipient. Before signing, read the recipient for CCTP domain 99 ' +
+        'with getDomainParameters(99) on the PAU Controller.'
+    );
   });
 
   it('states the CCTP fee cap for the whole transfer', () => {
@@ -1166,25 +1195,21 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     expect(paramValue(call, 'minFeeCapRate')).toBe('0');
     expect(paramValue(call, 'maxFeeCapRate')).toBe('5');
     expect(call.title).toBe(
-      'The PAU Controller sets the mint recipient and the fee cap rate bounds for Cross-Chain ' +
-        'Transfer Protocol (CCTP) domain 6.'
+      'The PAU Controller sets the Cross-Chain Transfer Protocol (CCTP) mint recipient and fee ' +
+        'cap rate bounds for Base (CCTP domain 6).'
     );
     // The low 20 bytes, checksummed, as the first row.
     expect(call.rows![0]).toEqual({
-      label: 'Mint recipient',
+      label: 'Mint recipient on Base',
       value: '0x61ee4C5157AC876D1F5132Dc6832AC4896F533C9',
     });
-    expect(rowLabels(call)).not.toContain('Recipient (bytes32)');
-    expect(row(call, 'Encoding')).toBe(
-      'The recipient is a bytes32-encoded address on the destination chain. The Mint recipient ' +
-        'row is the address in its low 20 bytes.'
-    );
+    expect(rowLabels(call)).toEqual(['Mint recipient on Base', 'Fee cap rate bounds', 'Effect']);
     expect(row(call, 'Fee cap rate bounds')).toBe('0 to 5 basis points');
     expect(row(call, 'Effect')).toBe(
-      'The call does not move funds. Later transfers to domain 6 mint to this recipient until ' +
-        'another setDomainParameters for domain 6 replaces it.'
+      'The call does not move funds. Later transfers to Base (CCTP domain 6) mint to this ' +
+        'recipient until another setDomainParameters for Base (CCTP domain 6) replaces it.'
     );
-    expect(row(call, 'Role')).toBe('The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.');
+    expect(detail(call, 'Role')).toBe('The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.');
     expect(call.warnings).toEqual([]);
     expect(decoded.main.riskLevel).toBe('medium');
   });
@@ -1194,9 +1219,18 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     const data = wired('0x6969ad0b', ['uint32', 'bytes32', 'uint32', 'uint32'], [6, recipient, 0, 5]);
     const { call } = viaBatch(data);
     expect(paramValue(call, 'recipient')).toBe(recipient);
-    expect(rowLabels(call)).not.toContain('Mint recipient');
+    expect(rowLabels(call)).not.toContain('Mint recipient on Base');
     expect(row(call, 'Recipient (bytes32)')).toBe(recipient);
-    expect(call.explanation).not.toContain('low 20 bytes');
+  });
+
+  it('labels the mint recipient of a CCTP domain not on Circle\'s list by number', () => {
+    const data = wired('0x6969ad0b', ['uint32', 'bytes32', 'uint32', 'uint32'], [99, DOMAIN_6_RECIPIENT, 0, 5]);
+    const { call } = viaBatch(data);
+    expect(call.title).toBe(
+      'The PAU Controller sets the Cross-Chain Transfer Protocol (CCTP) mint recipient and fee ' +
+        'cap rate bounds for CCTP domain 99.'
+    );
+    expect(row(call, 'Mint recipient on CCTP domain 99')).toBe('0x61ee4C5157AC876D1F5132Dc6832AC4896F533C9');
   });
 
   it('decodes NFATPrimeFacet.subscribe and shows the data payload in full', () => {
@@ -1214,21 +1248,21 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     // The complete payload, not a prefix, and not decoded as a call.
     expect(paramValue(call, 'data')).toBe(PAYLOAD);
     expect(call.rawCalldata).toBe(CALLS.subscribe);
-    expect(row(call, 'Data')).toBe(PAYLOAD);
-    expect(row(call, 'Facility')).toBe(FACILITY);
-    expect(row(call, 'Approval')).toBe(
-      'The ALMProxy approves the facility to pull up to the amount of facility.gem(). The facet ' +
-        'resets the approval to 0 after the call.'
-    );
-    expect(row(call, 'Subscribe call')).toBe(
-      'The ALMProxy calls facility.subscribe(amount, data). The tool does not decode data.'
-    );
-    expect(call.explanation).not.toContain('facility is the NFAT facility');
+    expect(call.rows).toEqual([
+      { label: 'Facility', value: FACILITY },
+      { label: 'Data passed to the facility', value: PAYLOAD },
+    ]);
     // amount counts units of the facility gem token.
     expect(call.title).toBe(
       'The PAU Controller subscribes 1000000000000000000000000 raw units of the facility gem ' +
         'token from the ALMProxy to the facility in the Facility row.'
     );
+  });
+
+  it('states empty subscribe data as empty', () => {
+    const data = wired('0xe2f5e974', ['address', 'uint256', 'bytes'], [FACILITY, 1n, '0x']);
+    const { call } = viaBatch(data);
+    expect(row(call, 'Data passed to the facility')).toBe('empty');
   });
 
   it('keeps NFATPrimeFacet.withdraw apart from AaveFacet.withdraw, which shares its delegate selector', () => {
@@ -1252,7 +1286,7 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
       'The PAU Controller withdraws 400000000000000000000000 raw units of the facility gem token ' +
         'from the facility in the Facility row.'
     );
-    expect(row(nfat!, 'Source')).toBe('Queued subscribed capital that is not yet issued.');
+    expect(rowLabels(nfat!)).toEqual(['Facility']);
     expect(detail(aave!, 'Facet')).toBe('AaveFacet');
     expect(detail(aave!, 'Facet address')).toBe(AAVE_FACET);
     expect(aave!.title).toBe(
@@ -1282,7 +1316,7 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
       'The PAU Controller collects 300000000000000000000000 raw units of the facility gem token ' +
         'from NFAT position 7.'
     );
-    expect(row(call, 'Source')).toBe('Repaid capital of the issued NFAT position 7.');
+    expect(rowLabels(call)).toEqual(['Facility']);
     expect(call.explanation).not.toContain('tokenId counts');
   });
 

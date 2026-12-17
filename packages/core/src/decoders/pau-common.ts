@@ -196,15 +196,11 @@ export function describePauDispatchMismatch(mismatch: PauDispatchMismatch): stri
  * and has no banner.
  */
 export const PAU_FROZEN_TABLE_CAVEAT_PREFIX =
-  'Function names come from a dispatch table frozen at block '
+  'The tool did not check the function names against the chain. They come from a table frozen at block '
 
 /** The caveat for one frozen table, with its block and date. */
 export function pauFrozenTableCaveat(frozenAtBlock: number, frozenAtDate: string): string {
-  return (
-    `${PAU_FROZEN_TABLE_CAVEAT_PREFIX}${frozenAtBlock} (${frozenAtDate}). The tool did not check ` +
-    `it against the chain. A call selector rewired since that block decodes to the same ` +
-    `argument types under a different function name.`
-  )
+  return `${PAU_FROZEN_TABLE_CAVEAT_PREFIX}${frozenAtBlock} (${frozenAtDate}).`
 }
 
 /** True for a warning produced by {@link pauFrozenTableCaveat}. */
@@ -233,8 +229,13 @@ function wadPercent(value: bigint): string {
 export interface MaxSlippageReading {
   /** The full raw integer, always. */
   value: string
-  /** What the value means, in the facet's own (inverted) convention. Full sentences. */
+  /**
+   * What the value means, in the facet's own (inverted) convention. Full
+   * sentences. Empty for 0, where the title and the warning state the meaning.
+   */
   meaning: string
+  /** The row text: the value, then its meaning when there is one. */
+  row: string
   /** The setting in a few words, for a title. For example "a 0.1% tolerance". */
   short: string
   /** Set where the ordinary reading of the number is wrong. */
@@ -255,6 +256,22 @@ export const PAU_MAX_SLIPPAGE_FUNCTIONS = new Set([
 ])
 
 /**
+ * The Controller operations that revert while the max slippage is 0, by
+ * facet function. Each reverts with `max-slippage-not-set`:
+ *
+ * - AaveFacet.sol lines 100-102: `deposit` requires the stored value to be
+ *   non-zero. `withdraw` does not read it.
+ * - UniswapV3Facet.sol lines 364 and 668: `addLiquidity` requires it through
+ *   `_validateAddLiquidityParameters`. Lines 438 and 897: `removeLiquidity`
+ *   requires it through `_validateRemoveLiquidityParams`. `swap` does not
+ *   read it.
+ */
+export const PAU_MAX_SLIPPAGE_ZERO_REVERTS: Record<string, string> = {
+  'UniswapV3Facet.setMaxSlippage(address,uint256)': 'addLiquidity and removeLiquidity',
+  'AaveFacet.setMaxSlippage(address,uint256)': 'deposits',
+}
+
+/**
  * Read a PAU max-slippage value.
  *
  * The value is INVERTED relative to the usual convention. It is not how much
@@ -270,30 +287,43 @@ export const PAU_MAX_SLIPPAGE_FUNCTIONS = new Set([
  *
  * `0` is rejected by the facet: `UniswapV3Facet` and `AaveFacet` both
  * `require(maxSlippage != 0, ".../max-slippage-not-set")` before using it.
+ * `reverts` names the operations that revert with 0, from
+ * {@link PAU_MAX_SLIPPAGE_ZERO_REVERTS}.
  */
-export function describeMaxSlippage(value: bigint): MaxSlippageReading {
+export function describeMaxSlippage(value: bigint, reverts: string): MaxSlippageReading {
+  const reading = (
+    meaning: string,
+    short: string,
+    warning?: string
+  ): MaxSlippageReading => ({
+    value: value.toString(),
+    meaning,
+    row: meaning ? `${value.toString()}. ${meaning}` : value.toString(),
+    short,
+    ...(warning ? { warning } : {}),
+  })
+
   if (value === 0n) {
-    return {
-      value: '0',
-      meaning: 'The value 0 is the unset state.',
-      short: '0, the unset state',
-      warning: '⚠️ A max slippage of 0 does not mean zero tolerance. Operations that read it revert.',
-    }
+    return reading(
+      '',
+      '0, the unset state',
+      `⚠️ With max slippage 0, ${reverts} through the Controller revert.`
+    )
   }
 
   if (value === WAD) {
-    return {
-      value: value.toString(),
-      meaning: 'The result must equal the expected amount exactly. The setting does not allow slippage.',
-      short: 'an exact match of the expected amount',
-    }
+    return reading(
+      'The result must equal the expected amount exactly. The setting does not allow slippage.',
+      'an exact match of the expected amount'
+    )
   }
 
   if (value > WAD) {
     return {
-      value: value.toString(),
-      meaning: `The result must be at least ${wadPercent(value)}% of the expected amount.`,
-      short: `${wadPercent(value)}% of the expected amount`,
+      ...reading(
+        `The result must be at least ${wadPercent(value)}% of the expected amount.`,
+        `${wadPercent(value)}% of the expected amount`
+      ),
       warning:
         // AaveFacet.sol line 123 and UniswapV3Facet.sol lines 960-965 compare
         // the result with amount * maxSlippage / 1e18. Above 1e18 that bound
@@ -303,13 +333,11 @@ export function describeMaxSlippage(value: bigint): MaxSlippageReading {
     }
   }
 
-  return {
-    value: value.toString(),
-    meaning:
-      `The result must be at least ${wadPercent(value)}% of the expected amount. ` +
+  return reading(
+    `The result must be at least ${wadPercent(value)}% of the expected amount. ` +
       `The tolerance is ${wadPercent(WAD - value)}%.`,
-    short: `a ${wadPercent(WAD - value)}% tolerance`,
-  }
+    `a ${wadPercent(WAD - value)}% tolerance`
+  )
 }
 
 /**
@@ -688,25 +716,86 @@ export const PAU_CCTP_TRANSFER_FUNCTION = 'CCTPFacet.transfer(uint256,uint32,uin
 export const PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE = 'getDomainParameters(uint32)'
 
 /**
+ * Chain names of the CCTP domain identifiers, from Circle's official list:
+ * https://developers.circle.com/cctp/supported-domains, section "Domain
+ * identifiers", read on 2026-12-17.
+ *
+ * Only the domains that table lists. The page lists Noble, domain 4, in a
+ * separate "CCTP V1 (Legacy) only" section. CCTPFacet calls the CCTP V2
+ * `depositForBurn` with `maxFee` and `minFinalityThreshold` (CCTPFacet.sol
+ * lines 16-23), so domain 4 is not here. A domain not here renders as its
+ * number alone.
+ */
+export const CCTP_DOMAIN_NAMES: Readonly<Record<number, string>> = {
+  0: 'Ethereum',
+  1: 'Avalanche',
+  2: 'OP Mainnet',
+  3: 'Arbitrum',
+  5: 'Solana',
+  6: 'Base',
+  7: 'Polygon PoS',
+  8: 'Sui',
+  9: 'Aptos',
+  10: 'Unichain',
+  11: 'Linea',
+  12: 'Codex',
+  13: 'Sonic',
+  14: 'World Chain',
+  15: 'Monad',
+  16: 'Sei',
+  17: 'BNB Smart Chain',
+  18: 'XDC',
+  19: 'HyperEVM',
+  21: 'Ink',
+  22: 'Plume',
+  25: 'Starknet',
+  26: 'Arc',
+  27: 'Stellar',
+  28: 'EDGE',
+  29: 'Injective',
+  30: 'Morph',
+  31: 'Pharos',
+  32: 'Cronos',
+  33: 'Plasma',
+  37: 'X Layer',
+}
+
+/** How a CCTP domain reads in a title, a row and a sentence. */
+export interface CctpDomainReading {
+  /** "Base (CCTP domain 6)", or "CCTP domain 99" for a domain not in the list. */
+  phrase: string
+  /** "6 (Base)", or "99" for a domain not in the list. */
+  row: string
+  /** "Base", or "CCTP domain 99" for a domain not in the list. */
+  short: string
+}
+
+/** Name a CCTP domain from {@link CCTP_DOMAIN_NAMES}. */
+export function describeCctpDomain(domain: number | bigint): CctpDomainReading {
+  const id = domain.toString()
+  const name = CCTP_DOMAIN_NAMES[Number(domain)]
+  if (name === undefined) {
+    return { phrase: `CCTP domain ${id}`, row: id, short: `CCTP domain ${id}` }
+  }
+  return { phrase: `${name} (CCTP domain ${id})`, row: `${id} (${name})`, short: name }
+}
+
+/**
  * The facts a `CCTPFacet.transfer(amount, destinationDomain, feeCapRate)` call
  * fixes beyond its arguments, as short sentences for two rows.
  *
  * The fee cap. The facet splits `amount` into burns of at most the per-message
  * burn limit, and caps each burn's fee at `burn * feeCapRate / 10000`, rounded
  * down (CCTPFacet.sol lines 161-171). The caps of all burns add up to at most
- * `amount * feeCapRate / 10000`, rounded down. `feeCapRate` must lie within the
- * bounds stored for the domain (lines 154-155).
+ * `amount * feeCapRate / 10000`, rounded down.
  *
  * The recipient. It is not in the call. The facet reads it from storage, keyed
- * by `destinationDomain` (lines 147-149), and an unset one reverts (line 153).
- * `readSelector` is the Controller call selector of `getDomainParameters(uint32)`
- * on the same facet, or null when the table does not wire it.
+ * by `destinationDomain` (lines 147-149).
  */
 export function describeCctpTransfer(
   network: string,
-  args: readonly unknown[],
-  readSelector: string | null
-): { fees: string; recipient: string; readSelector: string | null } {
+  args: readonly unknown[]
+): { fees: string; recipient: string } {
   const amount = args[0] as bigint
   const destinationDomain = args[1] as number | bigint
   const feeCapRate = args[2] as bigint
@@ -717,21 +806,52 @@ export function describeCctpTransfer(
     decimals === null
       ? `${cap.toString()} raw units of USDC`
       : `${formatUnitsLoose(cap, decimals, { group: true })} USDC`
-  const read = readSelector
-    ? `read getDomainParameters(${destinationDomain}) on the PAU Controller through the selector in the Read selector row`
-    : `read getDomainParameters(${destinationDomain}) on the CCTPFacet through the PAU Controller`
+  const domain = describeCctpDomain(destinationDomain)
   return {
     fees:
       `At most ${feeCapRate} basis points of the amount. ` +
-      `That is at most ${capText} for this transfer. ` +
-      `The fee cap rate must lie within the fee cap rate bounds stored for domain ${destinationDomain}.`,
+      `That is at most ${capText} for this transfer.`,
     recipient:
       `The call does not carry the recipient. ` +
-      `The facet reads the mint recipient from the parameters stored for domain ${destinationDomain}. ` +
-      `The call reverts if domain ${destinationDomain} does not have a recipient. ` +
-      `Before signing, ${read} to see the recipient.`,
-    readSelector,
+      `Before signing, read the recipient for ${domain.short} with ` +
+      `getDomainParameters(${destinationDomain}) on the PAU Controller.`,
   }
+}
+
+// --- PSM --------------------------------------------------------------------
+
+/** USDS, PSMFacet.usds(), read on the PSMFacet on 2026-12-17. */
+const PSM_USDS = '0xdC035D45d973E3EC169d2276DDab16f1e407384F'
+
+/**
+ * The PSM `to18ConversionFactor` for USDC: 10 ** (18 - 6).
+ *
+ * PSMFacet.sol line 190 returns `psm.to18ConversionFactor()`, and `psm` is
+ * immutable (line 63): DssLitePsm `0xf6e72Db5454dd049d0788e411b06CfAF16853042`.
+ * DssLitePsm.sol line 70 declares `to18ConversionFactor` immutable, and line
+ * 184 sets it to `10 ** (18 - gem.decimals())`. The PSMFacet returned 1e12 on
+ * 2026-12-17.
+ */
+const PSM_USDC_TO18_CONVERSION_FACTOR = 10n ** 12n
+
+/**
+ * The USDS a `PSMFacet.swapUSDSToUSDC(usdcAmount)` call spends.
+ *
+ * Exactly `usdcAmount * 1e12` in 18-decimal units. The PSM does not charge a fee:
+ *
+ * - PSMFacet.sol line 102 computes `usdsAmount = usdcAmount * to18ConversionFactor()`.
+ * - Lines 105-113 convert that USDS to DAI through DaiUsds `usdsToDai`, which
+ *   burns and mints the same `wad` (DaiUsds.sol lines 78-83).
+ * - Line 119 calls `buyGemNoFee`, which calls `_buyGem(usr, gemAmt, 0)`
+ *   (DssLitePsm.sol lines 375-377). With a fee rate of 0, `_buyGem` takes
+ *   `gemAmt * to18ConversionFactor` DAI (lines 387-395).
+ */
+export function describePsmUsdsSpent(network: string, usdcAmount: bigint): string {
+  const usds = usdcAmount * PSM_USDC_TO18_CONVERSION_FACTOR
+  const decimals = getKnownTokenDecimals(network, PSM_USDS)
+  return decimals === null
+    ? `${usds.toString()} raw units of USDS`
+    : `${formatUnitsLoose(usds, decimals, { group: true })} USDS`
 }
 
 /**

@@ -8,9 +8,9 @@ All notable changes to this project are documented here.
 
 - **The PAU decoder covers the CCTP, TransferAsset and NFAT prime facets on Controller `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38`.** The dispatch table is regenerated at block 26644079. It adds 20 call selectors from three integrations: `CCTP_FACET` on CCTPFacet `0xADf62692340e46EF90336f2e75ce3b37f1148873` (10), wired at block 26478415, and `TRANSFER_ASSET_FACET` on TransferAssetFacet `0x4DA7608C331b8f135df5b985018933780eCd089D` (3) and `NFAT_PRIME_FACET` on NFATPrimeFacet `0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8` (7), wired at block 26594622. No existing entry changed. This resolves the drift reported in issues #19 and #23.
   - TransferAssetFacet `transfer` scales `amount` by the token in `asset` when that token is in the token registry.
-  - CCTPFacet `transfer` scales `amount` as USDC. It states the fee cap for the whole transfer, for example "That is at most 500 USDC for this transfer." The mint recipient is not in the call. A Recipient row names the call selector of `getDomainParameters(uint32)` on the Controller, so a signer can read the recipient before signing.
-  - CCTPFacet `setDomainParameters` shows the bytes32 `recipient` in full. When its high 12 bytes are zero, a Mint recipient row shows the address in the low 20 bytes. Its rows state that it does not move funds and requires `DEFAULT_ADMIN_ROLE`.
-  - NFATPrimeFacet `subscribe`, `withdraw` and `collect` state that each amount counts units of the facility gem token. `subscribe` states that the ALMProxy approves the facility for up to `amount`, calls `facility.subscribe(amount, data)` and resets the approval to 0 after the call. It shows its `data` payload in full and does not decode it.
+  - CCTPFacet `transfer` scales `amount` as USDC and names the destination from Circle's CCTP domain list (https://developers.circle.com/cctp/supported-domains), for example "to Base (CCTP domain 6)". A domain not on the list shows as "CCTP domain N". It states the fee cap for the whole transfer, for example "That is at most 500 USDC for this transfer." The mint recipient is not in the call. A Recipient row tells the signer to read it with `getDomainParameters(6)` on the PAU Controller before signing, and a Read selector row holds that call selector.
+  - CCTPFacet `setDomainParameters` names the domain the same way. When the high 12 bytes of `recipient` are zero, a "Mint recipient on Base" row shows the address in the low 20 bytes. Otherwise a row shows the bytes32 in full. An Effect row states that the call does not move funds. A Role row under the details names `DEFAULT_ADMIN_ROLE`.
+  - NFATPrimeFacet `subscribe`, `withdraw` and `collect` state that each amount counts units of the facility gem token. `subscribe` shows every byte of its `data` payload in a "Data passed to the facility" row, or "empty". It does not decode the payload.
   - The other 14 new selectors are views and pure functions. They decode from the table with no special rendering.
   - The home page PAU card lists the three facets.
 
@@ -20,7 +20,10 @@ All notable changes to this project are documented here.
   - A Controller call keeps its own warnings. The batch does not repeat them, so a finding counts once in the verdict. The batch takes the highest risk of its calls.
   - A call the tool cannot name shows "Not decoded", with the reason and the `getDispatch` read in its warning.
   - The web UI shows the PAU dispatch check above the card. A verified check does not show a banner. A mismatch withholds the decoding, as before. The review summary counts a withheld decoding as one high entry.
-  - The CLI prints the frozen-table note under the batch sentence, as a plain note.
+  - The CLI prints the frozen-table note under the batch sentence, as a plain note: "The tool did not check the function names against the chain. They come from a table frozen at block N (DATE)."
+  - PSMFacet `swapUSDSToUSDC` states the USDS spent as an amount, for example "1,000,000 USDS". It is exactly `usdcAmount * 1e12`: the facet buys through the PSM with `buyGemNoFee`, and the PSM conversion factor is immutable.
+  - A max slippage of 0 states which Controller operations revert: deposits for Aave, `addLiquidity` and `removeLiquidity` for Uniswap v3. An Applies to row states the scope of the setting.
+  - `setMaxExchangeRate` states the stored rate in the title. A Stored rate row appears only when the call stores 0 or reverts. Its Role row is under the details.
 
 ### Fixed
 

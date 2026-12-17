@@ -63,15 +63,18 @@ import {
   findPauControllerTable,
   findPauWire,
   bytes32LowAddress,
+  describeCctpDomain,
   describeCctpTransfer,
   describeMaxExchangeRate,
   describeMaxSlippage,
+  describePsmUsdsSpent,
   readPauAmount,
   pauFrozenTableCaveat,
   PAU_BYTES32_ADDRESS_PARAMS,
   PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE,
   PAU_CCTP_TRANSFER_FUNCTION,
   PAU_MAX_SLIPPAGE_FUNCTIONS,
+  PAU_MAX_SLIPPAGE_ZERO_REVERTS,
   type PauControllerTable,
   type PauWire,
 } from './pau-common.js'
@@ -541,8 +544,8 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
       const raw = args[i]
 
       if (PAU_MAX_SLIPPAGE_FUNCTIONS.has(key) && i === 1) {
-        const reading = describeMaxSlippage(raw as bigint)
-        parameters.push({ name, type: input.type, value: `${reading.value}. ${reading.meaning}` })
+        const reading = describeMaxSlippage(raw as bigint, PAU_MAX_SLIPPAGE_ZERO_REVERTS[key] ?? '')
+        parameters.push({ name, type: input.type, value: reading.row })
         continue
       }
 
@@ -572,6 +575,7 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
     }
 
     const described = describeWiredCall(this.network, wire, args, domainParametersSelector)
+    detailRows.push(...described.detailRows)
     const warnings = [...described.warnings]
 
     // Re-encode against the bytes the facet receives. The selector swap is the
@@ -686,9 +690,12 @@ function describeWiredCall(
   wire: PauWire,
   args: readonly unknown[],
   domainParametersSelector: string | null
-): { title: string; rows: Row[]; warnings: string[] } {
+): { title: string; rows: Row[]; detailRows: Row[]; warnings: string[] } {
   const key = `${wire.facetName}.${wire.signature}`
   const rows: Row[] = []
+  // Facts a signer does not act on, such as the role a call requires. The
+  // renderers show them under the details.
+  const detailRows: Row[] = []
   const warnings: string[] = []
   const S = SUBJECT
 
@@ -708,8 +715,8 @@ function describeWiredCall(
 
   /** setMaxSlippage on either facet: the title, the reading and its warning. */
   const maxSlippage = (target: string, row: Row, scope: string): string => {
-    const reading = describeMaxSlippage(args[1] as bigint)
-    rows.push(row, { label: 'Max slippage', value: `${reading.value}. ${reading.meaning}` })
+    const reading = describeMaxSlippage(args[1] as bigint, PAU_MAX_SLIPPAGE_ZERO_REVERTS[key] ?? '')
+    rows.push(row, { label: 'Max slippage', value: reading.row })
     rows.push({ label: 'Applies to', value: scope })
     if (reading.warning) warnings.push(reading.warning)
     return `${S} sets the max slippage of ${target} to ${reading.short}.`
@@ -723,36 +730,34 @@ function describeWiredCall(
   switch (key) {
     // USDSFacet. The token is USDSFacet.usds(). See PAU_AMOUNT_DENOMINATION.
     case 'USDSFacet.mint(uint256)':
-      return { title: `${S} mints ${amount(0, 'USDS')}.`, rows, warnings }
+      return { title: `${S} mints ${amount(0, 'USDS')}.`, rows, detailRows, warnings }
     case 'USDSFacet.burn(uint256)':
-      return { title: `${S} burns ${amount(0, 'USDS')}.`, rows, warnings }
+      return { title: `${S} burns ${amount(0, 'USDS')}.`, rows, detailRows, warnings }
     case 'USDSFacet.setVault(address)':
       rows.push({ label: 'Vault', value: address(0) })
       return {
         title: `${S} sets the USDS vault to ${named(address(0), 'the address', 'Vault')}.`,
         rows,
+        detailRows,
         warnings,
       }
 
     // PSMFacet. Both arguments are the USDC leg. PSMFacet.sol line 102 and
     // IPSMFacet.sol line 42: swapUSDSToUSDC takes the USDC to receive, and the
-    // USDS spent is derived from it.
+    // USDS spent is exactly usdcAmount * 1e12. See describePsmUsdsSpent.
     case 'PSMFacet.swapUSDCToUSDS(uint256)':
       return {
         title: `${S} swaps ${amount(0, 'USDC')} for USDS through the Peg Stability Module (PSM).`,
         rows,
+        detailRows,
         warnings,
       }
     case 'PSMFacet.swapUSDSToUSDC(uint256)':
-      rows.push({
-        label: 'USDS spent',
-        value:
-          'The USDS spent is usdcAmount * to18ConversionFactor(). usdcAmount is the USDC received, ' +
-          'not the USDS spent.',
-      })
+      rows.push({ label: 'USDS spent', value: describePsmUsdsSpent(network, args[0] as bigint) })
       return {
         title: `${S} swaps USDS for ${amount(0, 'USDC')} through the Peg Stability Module (PSM).`,
         rows,
+        detailRows,
         warnings,
       }
 
@@ -769,6 +774,7 @@ function describeWiredCall(
           `${S} deposits ${amount(2, 'the asset in the Asset row')} into ` +
           `${named(address(0), 'the Basin', 'Basin')}.`,
         rows,
+        detailRows,
         warnings,
       }
     case 'BasinFacet.withdraw(address,address,uint256,uint256)':
@@ -782,6 +788,7 @@ function describeWiredCall(
           `${S} withdraws at most ${amount(2, 'the asset in the Asset row')} from ` +
           `${named(address(0), 'the Basin', 'Basin')}.`,
         rows,
+        detailRows,
         warnings,
       }
 
@@ -794,24 +801,17 @@ function describeWiredCall(
         poolRow(),
         { label: 'Token in', value: address(1) },
         { label: 'Minimum out', value: `${rawUnits(args[3])} of the token received` },
-        // UniswapV3Facet.sol line 318: tickDelta must not exceed the pool's
-        // stored maxTickDelta. Lines 571 and 613-633: the swap price limit is
-        // the TWAP tick plus or minus tickDelta. Line 336: the output must
-        // reach minAmountOut.
+        // UniswapV3Facet.sol lines 571 and 613-633: the swap price limit is
+        // the TWAP tick plus or minus tickDelta.
         {
           label: 'Tick delta',
-          value:
-            `${integer(4)}. The swap price may move at most this many ticks from the time-weighted average price (TWAP). ` +
-            'The maxTickDelta stored for the pool caps this value.',
-        },
-        {
-          label: 'Bounds',
-          value: 'minAmountOut in this call bounds the output. maxSlippage does not bound the swap.',
+          value: `${integer(4)}. The swap price may move at most this many ticks from the time-weighted average price (TWAP).`,
         }
       )
       return {
         title: `${S} swaps ${amount(2, 'the token in the Token in row')} through ${pool()}.`,
         rows,
+        detailRows,
         warnings,
       }
     }
@@ -837,7 +837,7 @@ function describeWiredCall(
         },
         { label: 'Deadline', value: timestamp(args[5] as bigint) }
       )
-      return { title: `${S} adds liquidity to ${pool()}.`, rows, warnings }
+      return { title: `${S} adds liquidity to ${pool()}.`, rows, detailRows, warnings }
     }
     case 'UniswapV3Facet.removeLiquidity(address,uint256,uint128,(uint256,uint256),uint256)': {
       const min = args[3] as { amount0: bigint; amount1: bigint }
@@ -853,6 +853,7 @@ function describeWiredCall(
       return {
         title: `${S} removes liquidity from position ${integer(1)} in ${pool()}.`,
         rows,
+        detailRows,
         warnings,
       }
     }
@@ -861,22 +862,23 @@ function describeWiredCall(
         title: maxSlippage(
           pool(),
           poolRow(),
-          'The setting is keyed by pool, not by token. It applies to addLiquidity and ' +
-            'removeLiquidity. It does not apply to swap.'
+          'addLiquidity and removeLiquidity in this pool. Not swaps.'
         ),
         rows,
+        detailRows,
         warnings,
       }
     case 'UniswapV3Facet.setMaxTickDelta(address,uint24)':
       rows.push(poolRow(), {
         label: 'Meaning',
         value:
-          'The value is a tick count, not a percentage. It caps how far the pool price may sit ' +
-          'from its time-weighted average price (TWAP) for a swap.',
+          'The value caps how far the pool price may sit from its time-weighted average price ' +
+          '(TWAP) for a swap.',
       })
       return {
         title: `${S} sets the max tick delta of ${pool()} to ${integer(1)} ticks.`,
         rows,
+        detailRows,
         warnings,
       }
     case 'UniswapV3Facet.setTWAPSecondsAgo(address,uint32)':
@@ -886,18 +888,17 @@ function describeWiredCall(
           `${S} sets the time-weighted average price (TWAP) lookback window of ${pool()} to ` +
           `${integer(1)} seconds.`,
         rows,
+        detailRows,
         warnings,
       }
     case 'UniswapV3Facet.setLiquidityLowerTickBound(address,int24)':
     case 'UniswapV3Facet.setLiquidityUpperTickBound(address,int24)': {
       const side = key.includes('Lower') ? 'lower' : 'upper'
-      rows.push(poolRow(), {
-        label: 'Tick',
-        value: 'The bound is a Uniswap v3 tick, not a price. A tick can be negative.',
-      })
+      rows.push(poolRow())
       return {
         title: `${S} sets the ${side} tick bound for liquidity in ${pool()} to tick ${integer(1)}.`,
         rows,
+        detailRows,
         warnings,
       }
     }
@@ -910,6 +911,7 @@ function describeWiredCall(
       return {
         title: `${S} deposits ${rawUnits(args[1])} of the underlying token of the aToken in the aToken row into Aave.`,
         rows,
+        detailRows,
         warnings,
       }
     case 'AaveFacet.withdraw(address,uint256)':
@@ -917,6 +919,7 @@ function describeWiredCall(
       return {
         title: `${S} withdraws ${rawUnits(args[1])} of the underlying token of the aToken in the aToken row from Aave.`,
         rows,
+        detailRows,
         warnings,
       }
     case 'AaveFacet.setMaxSlippage(address,uint256)':
@@ -924,9 +927,10 @@ function describeWiredCall(
         title: maxSlippage(
           named(address(0), 'the aToken', 'aToken'),
           { label: 'aToken', value: address(0) },
-          'The setting is keyed by the aToken, not the underlying token. It applies to deposit.'
+          'deposit into this aToken.'
         ),
         rows,
+        detailRows,
         warnings,
       }
 
@@ -942,6 +946,7 @@ function describeWiredCall(
       return {
         title: `${S} deposits ${rawUnits(args[1])} of the vault asset into ${vault()}.`,
         rows,
+        detailRows,
         warnings,
       }
     case 'ERC4626Facet.withdraw(address,uint256,uint256)':
@@ -952,6 +957,7 @@ function describeWiredCall(
       return {
         title: `${S} withdraws ${rawUnits(args[1])} of the vault asset from ${vault()}.`,
         rows,
+        detailRows,
         warnings,
       }
     case 'ERC4626Facet.redeem(address,uint256,uint256)': {
@@ -967,6 +973,7 @@ function describeWiredCall(
           ? `${S} redeems ${shares.readable}.`
           : `${S} redeems ${rawUnits(args[1])} of shares of ${vault()}.`,
         rows,
+        detailRows,
         warnings,
       }
     }
@@ -979,7 +986,9 @@ function describeWiredCall(
       if (reading.warning) warnings.push(reading.warning)
       rows.push(
         vaultRow(),
-        { label: 'Stored rate', value: reading.stored },
+        // The stored rate is a row only where the call stores 0 or reverts.
+        // Otherwise the title states the rate.
+        ...(reading.rate === undefined ? [{ label: 'Stored rate', value: reading.stored }] : []),
         { label: 'Shares', value: amount(1, 'the shares of the vault in the Vault row') },
         { label: 'Max expected assets', value: `${rawUnits(maxExpectedAssets)} of the vault asset` },
         {
@@ -987,16 +996,16 @@ function describeWiredCall(
           value:
             'The call does not move funds. The rate caps the assets per share that a deposit into ' +
             'this vault may pay. The rate does not bound withdraw or redeem.',
-        },
-        { label: 'Role', value: 'The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.' }
+        }
       )
+      detailRows.push({ label: 'Role', value: 'The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.' })
       const title =
         reading.rate !== undefined
           ? `${S} sets the max exchange rate of ${vault()} to ${reading.rate}.`
           : maxExpectedAssets === 0n
             ? `${S} sets the max exchange rate of ${vault()} to 0.`
             : `The call to set the max exchange rate of ${vault()} reverts.`
-      return { title, rows, warnings }
+      return { title, rows, detailRows, warnings }
     }
 
     // TransferAssetFacet.sol lines 44-47: the proxy calls
@@ -1008,28 +1017,30 @@ function describeWiredCall(
           `${S} sends ${amount(2, 'the asset in the Asset row')} from the ALMProxy to ` +
           `${named(address(1), 'the address', 'Destination')}.`,
         rows,
+        detailRows,
         warnings,
       }
 
     // CCTPFacet.sol lines 138-175. ICCTPFacet.sol line 78: the domain is a
-    // CCTP domain identifier. See describeCctpTransfer for the fee cap and the
-    // recipient.
+    // CCTP domain identifier, named from Circle's list in CCTP_DOMAIN_NAMES.
+    // See describeCctpTransfer for the fee cap and the recipient.
     case 'CCTPFacet.transfer(uint256,uint32,uint64)': {
-      const domain = integer(1)
-      const cctp = describeCctpTransfer(network, args, domainParametersSelector)
+      const domain = describeCctpDomain(args[1] as number)
+      const cctp = describeCctpTransfer(network, args)
       rows.push(
-        { label: 'Destination domain', value: `${domain}. The value is a CCTP domain identifier, not a chain id.` },
+        { label: 'Destination domain', value: domain.row },
         { label: 'Recipient', value: cctp.recipient },
-        ...(cctp.readSelector
-          ? [{ label: 'Read selector', value: `${cctp.readSelector} (getDomainParameters)` }]
+        ...(domainParametersSelector
+          ? [{ label: 'Read selector', value: `${domainParametersSelector} (getDomainParameters)` }]
           : []),
         { label: 'Fees', value: cctp.fees }
       )
       return {
         title:
           `${S} burns ${amount(0, 'USDC')} from the ALMProxy through the Cross-Chain Transfer ` +
-          `Protocol (CCTP) to CCTP domain ${domain}.`,
+          `Protocol (CCTP) to ${domain.phrase}.`,
         rows,
+        detailRows,
         warnings,
       }
     }
@@ -1038,90 +1049,72 @@ function describeWiredCall(
     // ICCTPFacet.sol lines 18-22 and 61-67: recipient is a bytes32-encoded
     // address stored as mintRecipient, and fee cap rates are in basis points.
     case 'CCTPFacet.setDomainParameters(uint32,bytes32,uint32,uint32)': {
-      const domain = integer(0)
+      const domain = describeCctpDomain(args[0] as number)
       const recipient = args[1] as Hex
       const param = PAU_BYTES32_ADDRESS_PARAMS[key]
       const mintRecipient = param ? bytes32LowAddress(recipient) : null
-      // The bytes32 is a row only when no address is read from it. Otherwise it
-      // stays in the parameters, under the details.
+      // The address in the low 20 bytes is a row when the high 12 bytes are
+      // zero. Otherwise the full bytes32 is the row.
       rows.push(
         mintRecipient
-          ? { label: 'Mint recipient', value: mintRecipient }
+          ? { label: `Mint recipient on ${domain.short}`, value: mintRecipient }
           : { label: 'Recipient (bytes32)', value: recipient },
-        {
-          label: 'Encoding',
-          value:
-            'The recipient is a bytes32-encoded address on the destination chain.' +
-            (mintRecipient ? ' The Mint recipient row is the address in its low 20 bytes.' : ''),
-        },
         { label: 'Fee cap rate bounds', value: `${integer(2)} to ${integer(3)} basis points` },
         {
           label: 'Effect',
           value:
-            `The call does not move funds. Later transfers to domain ${domain} mint to this ` +
-            `recipient until another setDomainParameters for domain ${domain} replaces it.`,
-        },
-        { label: 'Role', value: 'The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.' }
+            `The call does not move funds. Later transfers to ${domain.phrase} mint to this ` +
+            `recipient until another setDomainParameters for ${domain.phrase} replaces it.`,
+        }
       )
+      detailRows.push({ label: 'Role', value: 'The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.' })
       return {
         title:
-          `${S} sets the mint recipient and the fee cap rate bounds for Cross-Chain Transfer ` +
-          `Protocol (CCTP) domain ${domain}.`,
+          `${S} sets the Cross-Chain Transfer Protocol (CCTP) mint recipient and fee cap rate ` +
+          `bounds for ${domain.phrase}.`,
         rows,
+        detailRows,
         warnings,
       }
     }
 
     // NFATPrimeFacet. Every amount counts units of facility.gem(), read at
-    // execution (NFATPrimeFacet.sol lines 58, 85, 108). subscribe: lines 60,
-    // 64 and 66, with ApproveLib.sol lines 15-20. INFATPrimeFacet.sol line 59:
-    // data is an arbitrary payload. withdraw: lines 76-96 and
-    // INFATPrimeFacet.sol lines 63-69. collect: lines 99-119 and
-    // INFATPrimeFacet.sol lines 45-52.
-    case 'NFATPrimeFacet.subscribe(address,uint256,bytes)':
+    // execution (NFATPrimeFacet.sol lines 58, 85, 108). subscribe: line 64,
+    // the ALMProxy calls facility.subscribe(amount, data). INFATPrimeFacet.sol
+    // line 59: data is an arbitrary payload, shown in full.
+    case 'NFATPrimeFacet.subscribe(address,uint256,bytes)': {
+      const data = String(args[2])
       rows.push(
         { label: 'Facility', value: address(0) },
-        {
-          label: 'Approval',
-          value:
-            'The ALMProxy approves the facility to pull up to the amount of facility.gem(). The ' +
-            'facet resets the approval to 0 after the call.',
-        },
-        {
-          label: 'Subscribe call',
-          value: 'The ALMProxy calls facility.subscribe(amount, data). The tool does not decode data.',
-        },
-        { label: 'Data', value: String(args[2]) }
+        { label: 'Data passed to the facility', value: data === '0x' ? 'empty' : data }
       )
       return {
         title:
           `${S} subscribes ${rawUnits(args[1])} of the facility gem token from the ALMProxy to ` +
           `${named(address(0), 'the facility', 'Facility')}.`,
         rows,
+        detailRows,
         warnings,
       }
+    }
     case 'NFATPrimeFacet.withdraw(address,uint256)':
-      rows.push(
-        { label: 'Facility', value: address(0) },
-        { label: 'Source', value: 'Queued subscribed capital that is not yet issued.' }
-      )
+      rows.push({ label: 'Facility', value: address(0) })
       return {
         title:
           `${S} withdraws ${rawUnits(args[1])} of the facility gem token from ` +
           `${named(address(0), 'the facility', 'Facility')}.`,
         rows,
+        detailRows,
         warnings,
       }
     case 'NFATPrimeFacet.collect(address,uint256,uint256)':
-      rows.push(
-        { label: 'Facility', value: address(0) },
-        { label: 'Source', value: `Repaid capital of the issued NFAT position ${integer(1)}.` }
-      )
+      rows.push({ label: 'Facility', value: address(0) })
       return {
         title:
           `${S} collects ${rawUnits(args[2])} of the facility gem token from NFAT position ` +
           `${integer(1)}.`,
         rows,
+        detailRows,
         warnings,
       }
   }
@@ -1139,7 +1132,7 @@ function describeWiredCall(
     }
     rows.push({ label: input.name || `arg${i}`, value })
   })
-  return { title: `${S} calls the ${wire.abi.name} function.`, rows, warnings }
+  return { title: `${S} calls the ${wire.abi.name} function.`, rows, detailRows, warnings }
 }
 
 /** The full 4-byte selector of a call, or `0x` when there is none. */

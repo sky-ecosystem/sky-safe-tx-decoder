@@ -255,6 +255,15 @@ value that is strict, and reads `0` as maximum safety.
 | `UniswapV3Facet` | pool | `addLiquidity`, `removeLiquidity` |
 | `AaveFacet` | aToken market | `deposit` |
 
+The decoder states this scope in an Applies to row: `addLiquidity and removeLiquidity in this pool. Not swaps.` for Uniswap and `deposit into this aToken.` for Aave.
+
+For the value 0, the Max slippage row reads `0` and the title says `0, the unset state`. A medium warning states which operations revert. The source lines are:
+
+| Facet | Warning | Source |
+| --- | --- | --- |
+| `AaveFacet` | `With max slippage 0, deposits through the Controller revert.` | `AaveFacet.sol` lines 100-102. `withdraw` does not read the value. |
+| `UniswapV3Facet` | `With max slippage 0, addLiquidity and removeLiquidity through the Controller revert.` | `UniswapV3Facet.sol` lines 364 and 668 (`addLiquidity`), 438 and 897 (`removeLiquidity`). `swap` does not read the value. |
+
 `UniswapV3Facet.swap` is **not** bounded by max slippage. The facet bounds it by
 `maxTickDelta` against the TWAP and by the caller's own minimum output.
 
@@ -285,11 +294,11 @@ Two readings of the stored value fail.
 - The value counts raw asset units per raw share unit, times 1e36. It equals 1e36 at one asset per share only when the vault and its asset have the same decimals. The vault `0x802148D518A6De2aF866f9A61ffB5e5C39156dB2` has 18-decimal shares over USDC (6 decimals). One USDC per share is `1e36 * 1e6 / 1e18 = 1e24`.
 - A stored 0 is not "no cap". A deposit with a non-zero computed rate reverts, so 0 blocks deposits into that vault.
 
-The decoder states the stored value in full in the title and in a Stored rate row: `The call stores a max exchange rate of 1e36 * maxExpectedAssets / shares = N, rounded down.` It warns on `maxExpectedAssets` 0 and on `shares` 0.
+The decoder states the stored value in full in the title. A Stored rate row appears only for the two special cases, `maxExpectedAssets` 0 and `shares` 0, and each has a warning.
 
 Live value read through the second Controller's wired `getMaxExchangeRate` call selector `0x9d6e4747` on 2026-10-16: vault `0x802148D518A6De2aF866f9A61ffB5e5C39156dB2` returns `2000000000000000000000000`, which is 2 USDC per share. It was set in the wiring transaction `0x8d5df19c9ba9da856ac5cf7ff7455ba898a077615145b69f2fb0b08ee5be02d4` (event `ERC4626MaxExchangeRateSet`).
 
-The AdministeredAgent holds `ALLOCATOR_ROLE` only (see **The second Controller**). A `setMaxExchangeRate` sent through it reverts unless the agent is given `DEFAULT_ADMIN_ROLE`. The decoder still decodes it, and a Role row names the required role.
+The AdministeredAgent holds `ALLOCATOR_ROLE` only (see **The second Controller**). A `setMaxExchangeRate` sent through it reverts unless the agent is given `DEFAULT_ADMIN_ROLE`. The decoder still decodes it, and a Role row under the details names the required role.
 
 ## TransferAsset, CCTP and NFAT prime facets
 
@@ -310,14 +319,14 @@ The facts each call's title and rows state, and where they come from. Paths are 
 | --- | --- |
 | `amount` counts USDC, 6 decimals. The token is the facet's immutable `usdc` | `ICCTPFacet.sol` line 77, `CCTPFacet.sol` lines 89, 158 |
 | The mint recipient is read from storage for `destinationDomain`, not from the call | `CCTPFacet.sol` lines 147-149 |
-| An unset domain reverts with `CCTPFacet/domain-not-configured` | `CCTPFacet.sol` line 153 |
-| `feeCapRate` must lie within the stored minimum and maximum for the domain | `CCTPFacet.sol` lines 154-155 |
 | `feeCapRate` is in basis points. 10000 is 100% | `CCTPFacet.sol` line 70, `ICCTPFacet.sol` line 79 |
 | `destinationDomain` is a CCTP domain identifier | `ICCTPFacet.sol` line 78 |
 | A transfer above the per-message burn limit is split into several burns | `CCTPFacet.sol` lines 160-171 |
 | Each burn caps its fee at `burn * feeCapRate / 10000`, rounded down. The caps of all burns add up to at most `amount * feeCapRate / 10000` | `CCTPFacet.sol` line 166 |
 
-The decoder states the fee cap for the call in full in a Fees row: `At most N basis points of the amount. That is at most Y USDC for this transfer.` A Recipient row tells a signer to read the recipient before signing, and a Read selector row holds the call selector of `getDomainParameters(uint32)` on the same Controller and facet.
+The decoder states the fee cap for the call in full in a Fees row: `At most N basis points of the amount. That is at most Y USDC for this transfer.` A Recipient row tells a signer to read the recipient before signing: `The call does not carry the recipient. Before signing, read the recipient for Base with getDomainParameters(6) on the PAU Controller.` A Read selector row holds the call selector of `getDomainParameters(uint32)` on the same Controller and facet.
+
+The decoder names a CCTP domain from Circle's official list, https://developers.circle.com/cctp/supported-domains, section "Domain identifiers", read on 2026-12-17 (`CCTP_DOMAIN_NAMES` in `pau-common.ts`). Domain 6 renders as `Base (CCTP domain 6)` in a title and `6 (Base)` in the Destination domain row. A domain not on the list renders as `CCTP domain N` in a title and `N` in the row. The list holds only the domains in that table. Circle lists Noble, domain 4, as CCTP V1 only. CCTPFacet calls the CCTP V2 `depositForBurn` (`CCTPFacet.sol` lines 16-23), so domain 4 is not on the list.
 
 `CCTPFacet.setDomainParameters(uint32 destinationDomain, bytes32 recipient, uint32 minFeeCapRate, uint32 maxFeeCapRate)`:
 
@@ -331,23 +340,19 @@ The decoder states the fee cap for the call in full in a Fees row: `At most N ba
 | A zero recipient, a minimum above the maximum, or a maximum of 10000 or more reverts | `CCTPFacet.sol` lines 119-122 |
 | The caller must hold `DEFAULT_ADMIN_ROLE`, not `ALLOCATOR_ROLE` | `CCTPFacet.sol` line 117 |
 
-The decoder reads an address from `recipient` one way only. When the high 12 bytes are zero, it shows the low 20 bytes as a checksummed address in a Mint recipient row, with its address-book result, and keeps the bytes32 in the details. When they are not zero, it shows the bytes32 in a Recipient (bytes32) row. It does not read any other encoding.
+The decoder reads an address from `recipient` one way only. When the high 12 bytes are zero, it shows the low 20 bytes as a checksummed address in a `Mint recipient on Base` row (or `on CCTP domain N`), with its address-book result, and keeps the bytes32 in the details. When they are not zero, it shows the bytes32 in a Recipient (bytes32) row. It does not read any other encoding. The title and the Effect row name the domain as the transfer does. A Role row under the details names `DEFAULT_ADMIN_ROLE`.
 
 `NFATPrimeFacet` `subscribe(address facility, uint256 amount, bytes data)`, `withdraw(address facility, uint256 amount)` and `collect(address facility, uint256 tokenId, uint256 amount)`:
 
 | Fact | Source |
 | --- | --- |
 | Every `amount` counts units of the facility's gem token, which the facet reads as `facility.gem()` at execution | `NFATPrimeFacet.sol` lines 58, 85, 108; `INFATPrimeFacet.sol` lines 50, 58, 67 |
-| `subscribe`: the ALMProxy approves `facility` to pull up to `amount` of `facility.gem()` | `NFATPrimeFacet.sol` line 60, `ApproveLib.sol` lines 15-20 |
 | `subscribe`: the ALMProxy calls `facility.subscribe(amount, data)`, with `data` unchanged | `NFATPrimeFacet.sol` line 64 |
-| `subscribe`: the facet resets the approval to 0 after the call | `NFATPrimeFacet.sol` line 66 |
 | `data` is an arbitrary subscribe payload | `INFATPrimeFacet.sol` line 59 |
-| `withdraw` takes back queued subscribed capital that is not yet issued | `INFATPrimeFacet.sol` lines 63-69 |
-| `collect` takes repaid capital from the issued NFAT position `tokenId` | `INFATPrimeFacet.sol` lines 45-52 |
 | `withdraw` and `collect` revert on `amount` 0 | `NFATPrimeFacet.sol` lines 82, 105 |
 | All three require `ALLOCATOR_ROLE` | `NFATPrimeFacet.sol` lines 55, 80, 103 |
 
-The decoder shows `data` in full as a decoded `bytes` argument. It does not decode it. The forwarded-call rule (`packages/core/src/utils/forwarded-calls.ts`) applies to one-layer decodings only. A custom decoding such as this one does not run it, as for every other custom decoder.
+The decoder shows every byte of `data` in a Data passed to the facility row. For empty `data`, the row reads `empty`. It does not decode it. The forwarded-call rule (`packages/core/src/utils/forwarded-calls.ts`) applies to one-layer decodings only. A custom decoding such as this one does not run it, as for every other custom decoder.
 
 The CCTP token and messenger addresses were read through the second Controller's wired views on 2026-12-16: `usdc()` at call selector `0x3520c914` returns `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`, and `cctp()` at call selector `0xf9b8d11c` returns `0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d`.
 
@@ -379,7 +384,18 @@ minSharesOut)`.
 
 The four ERC4626Facet entries denominate share amounts against **parameter 0**, which is the vault. The facet measures shares as the change in `IERC20Like(token).balanceOf(proxy)` (`ERC4626Facet.sol` lines 111-118 and 143-155), so a share counts units of the vault's own ERC-20 token. A vault in `CONTRACTS_BY_NETWORK` scales: sUSDS `0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD` renders as `N = X sUSDS`. The vault in the observed transactions, `0x802148D518A6De2aF866f9A61ffB5e5C39156dB2`, is not in the registry, so its share amounts render as bare integers with a note that names it.
 
-`PSMFacet.swapUSDSToUSDC` takes the USDC received, not the USDS spent. The facet spends `usdcAmount * to18ConversionFactor()` USDS (`PSMFacet.sol` line 102, `IPSMFacet.sol` line 42). A USDS spent row states this. `to18ConversionFactor()`, read through the second Controller's call selector `0xa50e742a` on 2026-10-16, returns `1000000000000`.
+`PSMFacet.swapUSDSToUSDC` takes the USDC received, not the USDS spent. The USDS spent is exactly `usdcAmount * 1e12`, and a USDS spent row states the amount, for example `1,000,000 USDS`. The sources:
+
+| Fact | Source |
+| --- | --- |
+| The facet computes `usdsAmount = usdcAmount * to18ConversionFactor()` | `PSMFacet.sol` line 102 (PSMFacet `0xE4A5dAc768a310cc2316f258901b32E499653064`, Sourcify match) |
+| It converts that USDS to DAI 1:1 through DaiUsds `usdsToDai` | `PSMFacet.sol` lines 105-113; `DaiUsds.sol` lines 78-83 (`0x3225737a9Bbb6473CB4a45b7244ACa2BeFdB276A`, Sourcify match) |
+| It buys USDC with `buyGemNoFee`, which passes a fee rate of 0 | `PSMFacet.sol` line 119; `DssLitePsm.sol` lines 375-377 (`0xf6e72Db5454dd049d0788e411b06CfAF16853042`, Sourcify exact match) |
+| With a fee rate of 0, the PSM takes `gemAmt * to18ConversionFactor` DAI | `DssLitePsm.sol` lines 387-395 |
+| `to18ConversionFactor` is immutable, `10 ** (18 - gem.decimals())` | `DssLitePsm.sol` lines 70 and 184 |
+| `psm` is an immutable of the facet, and `to18ConversionFactor()` reads it | `PSMFacet.sol` lines 63 and 190-192 |
+
+`to18ConversionFactor()` on the PSMFacet returned `1000000000000` on 2026-12-17. It also returned that value through the second Controller's call selector `0xa50e742a` on 2026-10-16.
 
 The USDS and USDC addresses were read from the Grove Controller's own wired views on
 2026-08-20: `usds()` at call selector `0x3ca47c53` returns
@@ -450,15 +466,15 @@ Other rules:
 - Both selectors are always shown, under the details. They differ on every wire.
 - Addresses, `bytes4` selectors, `bytes32` values, `bytes` arguments, and calldata render in full. A resolved label is shown beside the full value, never in place of it.
 - An amount renders in readable units where the facet source pins its token and the token is in the registry. Otherwise it renders as raw units, with what the units count, for example `1000000000000 raw units of the vault asset`. The raw integer stays in the parameters.
-- Tick bounds render as raw `int24` values, with a row that states that a bound is a Uniswap v3 tick, not a price. `setMaxTickDelta` renders a tick count, with a row that states that it is not a percentage. `setTWAPSecondsAgo` renders seconds in the title. A swap's `tickDelta` renders as a raw `uint24` value, with the fact that the stored `maxTickDelta` caps it. An `addLiquidity` position of 0 states that the call mints a new position.
+- Tick bounds render as raw `int24` values in the title. `setMaxTickDelta` renders a tick count in the title, with a row that states that it caps the distance from the TWAP for a swap. `setTWAPSecondsAgo` renders seconds in the title. A swap's `tickDelta` renders as a raw `uint24` value, with the fact that it bounds the swap price against the TWAP. An `addLiquidity` position of 0 states that the call mints a new position.
+- Facts a signer does not act on, such as the role a call requires, go under the details.
 - A Controller call keeps its own warnings. They are not copied to the batch. The batch takes the highest risk of its calls. A renderer shows a rating only on a call with a finding.
 - A call the decoder cannot name renders as `Not decoded`, with the reason in its warning and its calldata under the details. The CLI prints that calldata by default.
 - `call` renders as a batch of one. Its ETH value detail row names the value sent to the agent instead of a number, because `call` forwards `msg.value` and the calldata does not carry it.
 
 ### The frozen-table caveat
 
-A decoding carries one note stating the block its dispatch table was frozen at and that
-this decoding did not check it against the chain. It is emitted **once for the batch**, not once per call:
+A decoding carries one note: `The tool did not check the function names against the chain. They come from a table frozen at block N (DATE).` It is emitted **once for the batch**, not once per call:
 it is the same for every call, and repeating it under each one buried the arguments.
 
 Its opening words are the exported constant `PAU_FROZEN_TABLE_CAVEAT_PREFIX`, and
@@ -492,11 +508,11 @@ The call keeps the full calldata and sets `riskLevel: 'high'`.
 with a Call selector row. Its warning names the frozen block and the `getDispatch` read that
 settles it.
 
-**It does not check roles.** A call the facet restricts to `DEFAULT_ADMIN_ROLE` still decodes through the agent, which holds `ALLOCATOR_ROLE` only. For `setMaxExchangeRate` and `setDomainParameters` a Role row names the required role. The role gates of the other facets were not read for this.
+**It does not check roles.** A call the facet restricts to `DEFAULT_ADMIN_ROLE` still decodes through the agent, which holds `ALLOCATOR_ROLE` only. For `setMaxExchangeRate` and `setDomainParameters` a Role row under the details names the required role. The role gates of the other facets were not read for this.
 
-**It does not decode the `data` payload of `NFATPrimeFacet.subscribe`.** The payload renders in full as a `bytes` argument.
+**It does not decode the `data` payload of `NFATPrimeFacet.subscribe`.** The payload renders in full in the Data passed to the facility row.
 
-**It does not name a CCTP domain or resolve a CCTP mint recipient.** A `CCTPFacet.transfer` does not carry the recipient. Read `getDomainParameters(destinationDomain)` through call selector `0x3c7020e9` to see it.
+**It does not resolve a CCTP mint recipient.** A `CCTPFacet.transfer` does not carry the recipient. Read `getDomainParameters(destinationDomain)` through call selector `0x3c7020e9` to see it. A domain not on Circle's list renders by number.
 
 ## Security properties
 
