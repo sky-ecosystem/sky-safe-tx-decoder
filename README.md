@@ -14,6 +14,7 @@ Based on [pcaversaccio/safe-tx-hashes-util](https://github.com/pcaversaccio/safe
    - Decodings from the Safe Decoder Service.
    - Each transaction the Safe Queue Service returns must match the Safe, chain, nonce and safeTxHash that the tool asked for. A mismatch is an error.
    - The transaction page reads the execution time of an executed transaction from the network's public RPC node.
+   - For a CoW Protocol GPv2Settlement call, the web UI and the CLI read the order from the CoW API, `https://api.cow.fi`. The request sends the orderUid. The tool shows the order only when its EIP-712 digest equals the digest in the orderUid.
 2. Calculates EIP-712 hashes (Domain, Message, Safe TX) independently
 3. Verifies the calculated hash matches the API-provided hash
 4. Re-encodes decoded parameters and compares with raw calldata
@@ -270,6 +271,7 @@ Currently included:
 | Sky Protocol SPBEAM          | `0x36B072ed8AFE665E3Aa6DaBa79Decbec63752b22` | 7 — `set`, `file` (two overloads), `rely`, `deny`, `kiss`, `diss` |
 | Sky Protocol StUsdsRateSetter | `0x30784615252B13E1DbE2bDf598627eaC297Bf4C5` | 7 — `set`, `file` (two overloads), `rely`, `deny`, `kiss`, `diss` |
 | Sky Protocol PAS Configurator | `0xb7E61Df6CAb0A51E9A5dab1A7DD3f942dDe5b929` | 2 — `setRateLimit`, `callControllerAction` |
+| CoW Protocol GPv2Settlement | `0x9008D19f58AAbD9eD0D60971565AA8510560ab41` (mainnet, Base, Sepolia) | 2: `setPreSignature`, `invalidateOrder` |
 | MultiSend                    | Standard Safe MultiSend                      | Batch transaction decoding                            |
 
 **SPBEAM** sets stability fees and the savings rate within governance-configured bounds.
@@ -288,6 +290,8 @@ the value BeamState authorises on.
 
 See [`packages/core/src/decoders/PAS.md`](packages/core/src/decoders/PAS.md) for the key
 table, denominations, rendering rules, and scope.
+
+**CoW Protocol GPv2Settlement** sets or removes the pre-signature of a CoW order, or cancels the order, by its orderUid. The order's tokens, amounts and receiver are not in the transaction. The tool reads them from the CoW API and shows them only when their EIP-712 digest equals the digest in the orderUid. See [`packages/core/src/decoders/COW.md`](packages/core/src/decoders/COW.md).
 
 When no decoder covers a contract and the Safe Decoder Service does not return a decoding, the
 Sourcify fallback fetches the contract's verified ABI and decodes with that instead. See
@@ -348,6 +352,7 @@ Users must trust:
 - [viem](https://viem.sh) cryptographic library
 - Safe Queue Service, Safe Transaction Service and Safe Decoder Service API data. The tool checks that each transaction record matches the request, and it independently re-encodes decoded parameters and verifies they match the raw calldata and EIP-712 hashes, so API-provided decoded data is not blindly trusted
 - Hardware wallet secure screen
+- The CoW API, for the availability of a CoW order's fields. It does not decide what the card shows: the tool recomputes each order's EIP-712 digest and shows the order only when it equals the digest in the orderUid
 
 When the [Sourcify fallback](#sourcify-fallback) is enabled, two further parties are
 trusted for how a decoding is **labelled and rendered**:

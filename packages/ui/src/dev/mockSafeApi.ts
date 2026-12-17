@@ -1,6 +1,7 @@
 /**
  * Development-only mock of the Safe Queue Service, the Safe Info route of the
- * Safe Transaction Service, and the Safe Decoder Service.
+ * Safe Transaction Service, the Safe Decoder Service, and the CoW API order
+ * route for fixture orderUids.
  *
  * ## Why this exists
  *
@@ -29,6 +30,9 @@
  *   including every real Safe, passes through to the network untouched.
  * - The data decoder request names no Safe. It is answered only while a
  *   sentinel Safe page is on screen, and only for a fixture's own calldata.
+ * - A CoW API order request is answered only while a sentinel Safe page is on
+ *   screen, and only for an orderUid in a fixture's `cowOrders`. The decoder
+ *   verifies the answer against the orderUid as it does a real answer.
  *
  * `MOCK_MARKER` below is a unique string used to assert the above: a production
  * bundle must not contain it.
@@ -68,6 +72,8 @@ interface Fixture {
   description: string
   version: string
   transaction: Record<string, unknown>
+  /** orderUid to the CoW API answer for it. Null answers 404. */
+  cowOrders?: Record<string, unknown>
 }
 
 /**
@@ -100,7 +106,7 @@ function json(body: unknown): Response {
  * The sentinel Safe's on-chain nonce.
  *
  * Every fixture is served as not executed. With this nonce, fixtures 0 to 12
- * count as used and 13 to 18 as queued, so proposer mode recommends 19 and
+ * count as used and 13 to 27 as queued, so proposer mode recommends 28 and
  * can show both nonce warnings.
  */
 const MOCK_ONCHAIN_NONCE = 13
@@ -151,6 +157,20 @@ function fixtureForCall(body: string | null): Fixture | undefined {
 }
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
+
+/** GET https://api.cow.fi/{network}/api/v1/orders/{uid}. */
+const COW_ORDER_ROUTE = /^https:\/\/api\.cow\.fi\/(?:mainnet|base|sepolia)\/api\/v1\/orders\/(0x[0-9a-fA-F]+)$/
+
+/** A fixture's CoW API answer for an orderUid: the order, null for 404, or undefined when no fixture names it. */
+function cowOrderForUid(uid: string): unknown {
+  const wanted = uid.toLowerCase()
+  for (const fixture of BY_NONCE.values()) {
+    for (const [key, value] of Object.entries(fixture.cowOrders ?? {})) {
+      if (key.toLowerCase() === wanted) return value
+    }
+  }
+  return undefined
+}
 
 /** An address in the Safe Queue Service form: lowercase, and null for zero. */
 function queueAddress(value: unknown): string | null {
@@ -289,6 +309,20 @@ export function installMockSafeApi(): void {
         const decoded = fixture.transaction.dataDecoded
         return decoded ? json(decoded) : json(null)
       }
+    }
+
+    // CoW API order route, for a fixture orderUid on a sentinel Safe page.
+    // Any other orderUid goes to the real CoW API.
+    const cow = COW_ORDER_ROUTE.exec(url)
+    if (cow && onSentinelRoute()) {
+      const answer = cowOrderForUid(cow[1]!)
+      if (answer === null) {
+        return new Response(JSON.stringify({ errorType: 'NotFound', description: 'Order was not found' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (answer !== undefined) return json(answer)
     }
 
     if (!url.toLowerCase().includes(MOCK_SAFE_ADDRESS.toLowerCase())) {

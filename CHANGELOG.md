@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **Decoding of CoW Protocol GPv2Settlement** `0x9008D19f58AAbD9eD0D60971565AA8510560ab41` on Ethereum mainnet, Base and Sepolia: `setPreSignature(bytes,bool)` and `invalidateOrder(bytes)`. Reference: `packages/core/src/decoders/COW.md`.
+  - The orderUid is parsed strictly: the order digest, the owner and validTo. An orderUid of another length is not decoded, high risk.
+  - The web UI and the CLI read the order from `https://api.cow.fi/{mainnet|base|sepolia}/api/v1/orders/{uid}`. The tool recomputes the EIP-712 order digest through the typed-data registry and compares it, the owner and validTo with the orderUid. Only a match shows the order: the amounts with exactly, at least or at most as the contract applies them, the receiver, partially fillable, and the app data and tokens in the details.
+  - Every card gives the CoW Explorer URL of the order, as a link in the web UI. The order digest is in the details.
+  - A pre-signature whose order the CoW API does not return, or returns in a form that does not parse, is medium risk: the order terms are not in the transaction. A removal or a cancellation stays neutral. An API order that does not match the orderUid is high risk.
+  - The ETH address reads as "ETH" only as the buy token with an erc20 buy token balance. Anywhere else, a row states that GPv2Settlement does not settle the order.
+  - A receiver other than the owner without an address-book label shows "Not in your address book" in the web UI.
+  - When the sender is not the order owner, the title states that the call reverts.
+- **The CoW Protocol GPv2 Order is a typed-data format.** `typedDataDigest` hashes a message in a registered format.
+- The development mock serves the CoW API order route for fixture orderUids. Fixtures 19 to 27 are CoW examples.
+
 ## [0.7.0] — 2026-12-11
 
 Transactions come from the Safe Queue Service and decodings from the Safe Decoder Service, with optional Safe API key support. New decoders show Morpho Bundler3 bundles, 1inch limit-order fills, the USDS PSM wrapper and MCD Jug as a call tree in plain sentences. The token list adds WBTC, cbBTC, PYUSD, GHO, USDe, sUSDe, MKR and sDAI.

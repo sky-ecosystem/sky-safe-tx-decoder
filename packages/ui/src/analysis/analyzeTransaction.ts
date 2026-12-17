@@ -23,6 +23,7 @@ import {
   decodeBuiltIn,
   findEmbeddedSafeTransactions,
   resolveTypedSignatures,
+  resolveCowOrders,
   decodeMultiSend,
   isMultiSend,
   verifyDecodedData,
@@ -47,8 +48,9 @@ decoderRegistry.register(new StUsdsRateSetterDecoder());
 decoderRegistry.register(new PASConfiguratorDecoder());
 // One per PAU AdministeredAgent — see packages/core/src/decoders/PAU.md.
 for (const decoder of createPauAgentDecoders()) decoderRegistry.register(decoder);
-// Morpho Bundler3 (every level), 1inch AggregationRouterV6 and the
-// UsdsPsmWrapper. See packages/core/src/decoders/MORPHO-1INCH.md.
+// Morpho Bundler3 (every level), 1inch AggregationRouterV6, the
+// UsdsPsmWrapper, MCD Jug and CoW Protocol GPv2Settlement. See
+// packages/core/src/decoders/MORPHO-1INCH.md and COW.md.
 for (const decoder of createCallTreeDecoders()) decoderRegistry.register(decoder);
 
 /** One call inside a MultiSend, with every decoding of it this app has. */
@@ -140,9 +142,10 @@ export function fieldsFromSafeTransactionData(tx: SafeTransactionData): Transact
 /**
  * Compute the hashes and decode the calldata.
  *
- * Every network answer it needs (the Safe version and the API decoding) is an
- * input. It is async only to recover the signer of a signed order with
- * `resolveTypedSignatures`, which does not read the network. The Sourcify
+ * The Safe version and the API decoding are inputs. It is async to recover
+ * the signer of a signed order with `resolveTypedSignatures`, which does not
+ * read the network, and to read each CoW Protocol order from the CoW API with
+ * `resolveCowOrders`, which sends the orderUid to api.cow.fi. The Sourcify
  * fallback, the PAU dispatch check and the security analysis run after this,
  * from its result.
  */
@@ -232,9 +235,11 @@ export async function analyzeTransaction(input: {
     }
   }
 
-  // Recover signed orders, then collect addresses: a recovered signer goes
-  // through the address book check like any other address.
+  // Recover signed orders and verify CoW orders, then collect addresses: a
+  // recovered signer and a verified CoW receiver go through the address book
+  // check like any other address.
   const decodings = customDecoded ? [customDecoded] : (multiSendTxs ?? []).map((item) => item.decoded);
+  await Promise.all(decodings.map((decoded) => resolveCowOrders(decoded, network)));
   for (const decoded of decodings) {
     await resolveTypedSignatures(decoded, network);
     if (decoded) extracted.push(...extractAddressesFromDecodedTransaction(decoded));
