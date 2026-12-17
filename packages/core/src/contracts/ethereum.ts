@@ -46,6 +46,38 @@ export const CONTRACTS: NetworkContract[] = [
       'Grove RateLimits: RateLimits contract of the Grove PAU. The Grove cBEAM Safe calls setRateLimit on it.',
     category: 'protocol',
   },
+  // PAU Controllers and AdministeredAgents. Addresses and roles from
+  // packages/core/src/decoders/PAU.md, Contracts: Grove's from
+  // grove-labs/grove-address-registry, the second pair from its
+  // AccessControls ALLOCATOR_ROLE member. Each is verified on Sourcify.
+  {
+    address: '0xbf83F5974B932c7D842254042717D6A2706CE5eE',
+    label: 'Grove PAU Controller',
+    description:
+      'Grove PAU Controller: Controller of the Grove Sky Parallelized Allocation Unit (PAU). It delegatecalls a facet for each wired call selector.',
+    category: 'protocol',
+  },
+  {
+    address: '0x24169Afb34fAe4D4356BC54Bd80319131e35ca38',
+    label: 'PAU Controller',
+    description:
+      'PAU Controller: Controller of a second Sky Parallelized Allocation Unit (PAU). It delegatecalls a facet for each wired call selector. The PAU AdministeredAgent holds its ALLOCATOR_ROLE.',
+    category: 'protocol',
+  },
+  {
+    address: '0xdBD17832df0e57b1732cE1C84c652E820e549BAa',
+    label: 'Grove PAU AdministeredAgent',
+    description:
+      'Grove PAU AdministeredAgent: The Grove allocator Safe calls it. It forwards each call to the target in the call. It holds ALLOCATOR_ROLE on the Grove PAU Controller.',
+    category: 'protocol',
+  },
+  {
+    address: '0x1837505D104F7a6D8b7e19452610B0A3D652EF12',
+    label: 'PAU AdministeredAgent',
+    description:
+      'PAU AdministeredAgent: An allocator Safe calls it. It forwards each call to the target in the call. It holds ALLOCATOR_ROLE on the PAU Controller.',
+    category: 'protocol',
+  },
   {
     address: '0xf08943f817e1F902dEbC884c7B19Ea5764594Ac9',
     label: 'JTRSY Grove Basin',

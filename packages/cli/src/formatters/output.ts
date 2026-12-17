@@ -14,7 +14,13 @@ import type {
   NestedSafeHashResult,
   EmbeddedSafeTransactionReview,
 } from '@shield3/sky-safe-core';
-import { findForwardedCalls, getAddressTag, isApiFallbackSentinel } from '@shield3/sky-safe-core';
+import {
+  findForwardedCalls,
+  getAddressTag,
+  hasOwnFinding,
+  isApiFallbackSentinel,
+  isPauFrozenTableCaveat,
+} from '@shield3/sky-safe-core';
 import type { Address } from 'viem';
 import { getAddress } from 'viem';
 
@@ -266,7 +272,6 @@ export function printNestedTransactionData(
   if (customDecoded && plain) {
     printTreeNode({ ...customDecoded.main, children: customDecoded.nested, location: customDecoded.main.location ?? `Call ${index + 1}` }, 0);
   } else if (customDecoded) {
-    console.log(chalk.dim('\nCustom Decoder Analysis:'));
     printCustomDecodedData(customDecoded);
   }
   // Otherwise print Safe API decoded data with verification
@@ -321,9 +326,15 @@ export function printCustomDecodedData(decoded: DecodedTransactionData): void {
     return;
   }
 
+  // A rating prints only on a call with a finding: a warning or a failed
+  // check. The batch also counts a finding in a nested call, or a failed check
+  // of the decoder.
+  const nestedFinding = (decoded.nested ?? []).some(hasOwnFinding);
+  const generalFinding = (decoded.generalWarnings ?? []).length > 0;
+
   if (decoded.isMulticall) {
     // Print multicall header
-    printDecodedFunction(decoded.main, 0);
+    printDecodedFunction(decoded.main, 0, nestedFinding || generalFinding);
 
     // Print nested calls. A call tree (calls with a path label) prints every
     // level, each call under the call that makes it.
@@ -337,7 +348,7 @@ export function printCustomDecodedData(decoded: DecodedTransactionData): void {
     }
   } else {
     // Single function call
-    printDecodedFunction(decoded.main, 0);
+    printDecodedFunction(decoded.main, 0, generalFinding);
   }
 
   // Print general warnings
@@ -352,11 +363,13 @@ export function printCustomDecodedData(decoded: DecodedTransactionData): void {
 /**
  * Print a single decoded function
  */
-function printDecodedFunction(func: DecodedFunction, index: number): void {
+function printDecodedFunction(func: DecodedFunction, index: number, findingInside = false): void {
   const prefix = index > 0 ? `  [${index}] ` : '';
 
   console.log(`\n${prefix}${chalk.bold(func.name)}${chalk.dim(` (${func.signature})`)}`);
-  console.log(`${prefix}${chalk.italic(func.explanation)}`);
+  // Every line of the explanation carries the prefix, so a multi-line
+  // explanation stays with its call.
+  for (const line of func.explanation.split('\n')) console.log(`${prefix}${chalk.italic(line)}`);
 
   // Print parameters
   if (func.parameters.length > 0) {
@@ -380,14 +393,21 @@ function printDecodedFunction(func: DecodedFunction, index: number): void {
   // Print function-specific warnings
   if (func.warnings && func.warnings.length > 0) {
     for (const warning of func.warnings) {
+      // The PAU frozen-table note is not a finding. It prints as a plain note.
+      if (isPauFrozenTableCaveat(warning)) {
+        console.log(`${prefix}${chalk.dim(warning)}`);
+        continue;
+      }
       // Decoders often start a warning with the emoji already. Do not print it twice.
       const marked = warning.startsWith('⚠️') ? warning : `⚠️  ${warning}`;
       console.log(`${prefix}${chalk.yellow(marked)}`);
     }
   }
 
-  // Print risk level
-  if (func.riskLevel && func.riskLevel !== 'none') {
+  // Print the risk level only with a finding, as the call-tree view does. A
+  // risk level alone is not a finding.
+  const rated = (func.riskLevel === 'high' || func.riskLevel === 'medium') && (hasOwnFinding(func) || findingInside);
+  if (rated && func.riskLevel) {
     const riskColor = func.riskLevel === 'high' ? chalk.red : func.riskLevel === 'medium' ? chalk.yellow : chalk.blue;
     console.log(`${prefix}${riskColor(`Risk: ${func.riskLevel}`)}`);
   }
@@ -445,6 +465,11 @@ function printTreeNode(func: DecodedFunction, depth: number): void {
     }
   }
   for (const warning of func.warnings ?? []) {
+    // The PAU frozen-table note is not a finding. It prints as a plain note.
+    if (isPauFrozenTableCaveat(warning)) {
+      console.log(`${pad}  ${chalk.dim(warning)}`);
+      continue;
+    }
     const marked = warning.startsWith('⚠️') ? warning : `⚠️  ${warning}`;
     console.log(`${pad}  ${func.riskLevel === 'high' ? chalk.red(marked) : chalk.yellow(marked)}`);
   }

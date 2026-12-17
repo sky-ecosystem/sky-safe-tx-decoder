@@ -33,6 +33,7 @@
  */
 
 import type { AbiFunction, Address, Hex } from 'viem'
+import { getAddress } from 'viem'
 import { formatUnitsLoose } from '../utils/units.js'
 import { getKnownTokenDecimals } from '../utils/token-decimals.js'
 import { CONTRACTS_BY_NETWORK } from '../contracts/index.js'
@@ -168,7 +169,7 @@ export function comparePauDispatch(
 export function describePauDispatchMismatch(mismatch: PauDispatchMismatch): string {
   if (mismatch.kind === 'not-wired') {
     return (
-      `Call selector ${mismatch.callSelector} is NOT wired on this Controller. The frozen ` +
+      `Call selector ${mismatch.callSelector} is not wired on this Controller. The frozen ` +
       `table maps it to ${mismatch.frozenSignature} on facet ${mismatch.frozenFacet} through ` +
       `delegate selector ${mismatch.frozenDelegateSelector}. The Controller reverts this call ` +
       `with CallSelectorNotWired.`
@@ -195,15 +196,11 @@ export function describePauDispatchMismatch(mismatch: PauDispatchMismatch): stri
  * and has no banner.
  */
 export const PAU_FROZEN_TABLE_CAVEAT_PREFIX =
-  'Function names come from a dispatch table frozen at block '
+  'The tool did not check the function names against the chain. They come from a table frozen at block '
 
 /** The caveat for one frozen table, with its block and date. */
 export function pauFrozenTableCaveat(frozenAtBlock: number, frozenAtDate: string): string {
-  return (
-    `${PAU_FROZEN_TABLE_CAVEAT_PREFIX}${frozenAtBlock} (${frozenAtDate}). Nothing here checked ` +
-    `it against the chain. A call selector rewired since that block decodes to the same ` +
-    `argument types under a different function name.`
-  )
+  return `${PAU_FROZEN_TABLE_CAVEAT_PREFIX}${frozenAtBlock} (${frozenAtDate}).`
 }
 
 /** True for a warning produced by {@link pauFrozenTableCaveat}. */
@@ -216,15 +213,15 @@ export function isPauFrozenTableCaveat(warning: string): boolean {
 const WAD = 10n ** 18n
 
 /**
- * Render a WAD-scaled fraction as a percentage, trimmed to its significant
- * decimals. `999000000000000000` renders as `99.9`.
+ * Render a WAD-scaled fraction as a percentage, exactly. 1e18 is 100%, so one
+ * percent is 1e16 and the value has at most 16 decimal places. Trailing zeros
+ * are trimmed and nothing is rounded: `999000000000000000` renders as `99.9`
+ * and `999999999999999999` as `99.9999999999999999`.
  */
 function wadPercent(value: bigint): string {
-  // Percent scaled by 10^5, which covers every value the facet accepts without
-  // inventing precision.
-  const scaled = (value * 10_000_000n) / WAD
-  const whole = scaled / 100_000n
-  const fraction = (scaled % 100_000n).toString().padStart(5, '0').replace(/0+$/, '')
+  const unit = 10n ** 16n
+  const whole = value / unit
+  const fraction = (value % unit).toString().padStart(16, '0').replace(/0+$/, '')
   return fraction.length > 0 ? `${whole}.${fraction}` : whole.toString()
 }
 
@@ -232,9 +229,16 @@ function wadPercent(value: bigint): string {
 export interface MaxSlippageReading {
   /** The full raw integer, always. */
   value: string
-  /** What the value means, stated in the facet's own (inverted) convention. */
+  /**
+   * What the value means, in the facet's own (inverted) convention. Full
+   * sentences. Empty for 0, where the title and the warning state the meaning.
+   */
   meaning: string
-  /** Set where the ordinary reading of the number is dangerously wrong. */
+  /** The row text: the value, then its meaning when there is one. */
+  row: string
+  /** The setting in a few words, for a title. For example "a 0.1% tolerance". */
+  short: string
+  /** Set where the ordinary reading of the number is wrong. */
   warning?: string
 }
 
@@ -252,6 +256,22 @@ export const PAU_MAX_SLIPPAGE_FUNCTIONS = new Set([
 ])
 
 /**
+ * The Controller operations that revert while the max slippage is 0, by
+ * facet function. Each reverts with `max-slippage-not-set`:
+ *
+ * - AaveFacet.sol lines 100-102: `deposit` requires the stored value to be
+ *   non-zero. `withdraw` does not read it.
+ * - UniswapV3Facet.sol lines 364 and 668: `addLiquidity` requires it through
+ *   `_validateAddLiquidityParameters`. Lines 438 and 897: `removeLiquidity`
+ *   requires it through `_validateRemoveLiquidityParams`. `swap` does not
+ *   read it.
+ */
+export const PAU_MAX_SLIPPAGE_ZERO_REVERTS: Record<string, string> = {
+  'UniswapV3Facet.setMaxSlippage(address,uint256)': 'addLiquidity and removeLiquidity',
+  'AaveFacet.setMaxSlippage(address,uint256)': 'deposits',
+}
+
+/**
  * Read a PAU max-slippage value.
  *
  * The value is INVERTED relative to the usual convention. It is not how much
@@ -267,41 +287,57 @@ export const PAU_MAX_SLIPPAGE_FUNCTIONS = new Set([
  *
  * `0` is rejected by the facet: `UniswapV3Facet` and `AaveFacet` both
  * `require(maxSlippage != 0, ".../max-slippage-not-set")` before using it.
+ * `reverts` names the operations that revert with 0, from
+ * {@link PAU_MAX_SLIPPAGE_ZERO_REVERTS}.
  */
-export function describeMaxSlippage(value: bigint): MaxSlippageReading {
+export function describeMaxSlippage(value: bigint, reverts: string): MaxSlippageReading {
+  const reading = (
+    meaning: string,
+    short: string,
+    warning?: string
+  ): MaxSlippageReading => ({
+    value: value.toString(),
+    meaning,
+    row: meaning ? `${value.toString()}. ${meaning}` : value.toString(),
+    short,
+    ...(warning ? { warning } : {}),
+  })
+
   if (value === 0n) {
-    return {
-      value: '0',
-      meaning: 'unset — operations that read it revert',
-      warning:
-        '⚠️ maxSlippage 0 does NOT mean zero tolerance. It disables the operations that ' +
-        'read it.',
-    }
+    return reading(
+      '',
+      '0, the unset state',
+      `⚠️ With max slippage 0, ${reverts} through the Controller revert.`
+    )
   }
 
   if (value === WAD) {
-    return {
-      value: value.toString(),
-      meaning: 'the result must equal the expected amount exactly — no slippage allowed',
-    }
+    return reading(
+      'The result must equal the expected amount exactly. The setting does not allow slippage.',
+      'an exact match of the expected amount'
+    )
   }
 
   if (value > WAD) {
     return {
-      value: value.toString(),
-      meaning: `requires ${wadPercent(value)}% of the expected amount`,
+      ...reading(
+        `The result must be at least ${wadPercent(value)}% of the expected amount.`,
+        `${wadPercent(value)}% of the expected amount`
+      ),
       warning:
-        `⚠️ maxSlippage above 1e18 demands more than the expected amount; every operation ` +
-        `that reads it reverts.`,
+        // AaveFacet.sol line 123 and UniswapV3Facet.sol lines 960-965 compare
+        // the result with amount * maxSlippage / 1e18. Above 1e18 that bound
+        // is above the amount, so an operation reverts unless it returns more.
+        '⚠️ A max slippage above 1e18 requires more than the expected amount. Operations that ' +
+        'read it can revert.',
     }
   }
 
-  return {
-    value: value.toString(),
-    meaning:
-      `the result must be at least ${wadPercent(value)}% of expected ` +
-      `(${wadPercent(WAD - value)}% tolerance)`,
-  }
+  return reading(
+    `The result must be at least ${wadPercent(value)}% of the expected amount. ` +
+      `The tolerance is ${wadPercent(WAD - value)}%.`,
+    `a ${wadPercent(WAD - value)}% tolerance`
+  )
 }
 
 /**
@@ -319,7 +355,8 @@ type PauDenomination =
  *
  * Keyed by `<facet contract name>.<canonical signature>`. The facet name is
  * part of the key because facet function names collide across facets: three
- * facets in the frozen tables declare `deposit` and three declare `withdraw`.
+ * facets in the frozen tables declare `deposit`, four declare `withdraw`, and
+ * two declare `transfer`.
  * A denomination is only valid for the facet whose source was read.
  *
  * Recorded only where the facet source names the unit. Every other numeric
@@ -328,11 +365,15 @@ type PauDenomination =
  *
  * Deliberately absent:
  *
- * - **Every UniswapV3Facet amount.** `addLiquidity` and `removeLiquidity`
- *   denominate `amount0` / `amount1` in the pool's own tokens, which are a
- *   property of the pool contract and are not in the calldata.
- * - **Every AaveFacet amount.** They count units of an aToken named in the
- *   call, and no aToken is in this repository's contract registry.
+ * - **UniswapV3Facet liquidity amounts and `swap` `minAmountOut`.**
+ *   `addLiquidity` and `removeLiquidity` denominate `amount0` / `amount1` in
+ *   the pool's own tokens, and `minAmountOut` counts the token received. Those
+ *   tokens are a property of the pool contract and are not in the calldata.
+ *   `swap` `amountIn` IS here: it counts units of `tokenIn`, parameter 1.
+ * - **Every AaveFacet amount.** They count units of the underlying token of
+ *   the aToken named in the call (IAaveFacet.sol lines 44 and 58, AaveFacet.sol
+ *   lines 106-118 and 141-148). The facet reads the underlying token as
+ *   aToken.UNDERLYING_ASSET_ADDRESS() at execution. It is not in the calldata.
  * - **`BasinFacet.deposit` `minSharesOut`.** Basin shares, whose decimals are a
  *   property of the Basin contract. This is the same split `PAS.md` records for
  *   `LIMIT_BASIN_DEPOSIT`.
@@ -394,6 +435,28 @@ const PAU_AMOUNT_DENOMINATION: Record<string, Record<number, PauDenomination>> =
   'ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)': {
     1: { kind: 'operand', paramIndex: 0, note: 'denominated in the shares of the vault named by parameter 0' },
   },
+  // TransferAssetFacet.transfer(address asset, address destination, uint256
+  // amount). The facet calls IERC20Like(asset).transfer(destination, amount)
+  // from the proxy (TransferAssetFacet.sol lines 44-47), and the interface
+  // states the amount in the asset's native decimals (ITransferAssetFacet.sol
+  // line 33).
+  'TransferAssetFacet.transfer(address,address,uint256)': {
+    2: { kind: 'operand', paramIndex: 0, note: 'denominated in the asset named by parameter 0' },
+  },
+  // UniswapV3Facet.swap(address pool, address tokenIn, uint256 amountIn,
+  // uint256 minAmountOut, uint24 tickDelta). The facet approves and spends
+  // amountIn of tokenIn from the proxy (UniswapV3Facet.sol lines 322-338).
+  'UniswapV3Facet.swap(address,address,uint256,uint256,uint24)': {
+    2: { kind: 'operand', paramIndex: 1, note: 'denominated in tokenIn, the token named by parameter 1' },
+  },
+  // CCTPFacet.transfer(uint256 amount, uint32 destinationDomain, uint64
+  // feeCapRate). The facet burns its immutable `usdc` (CCTPFacet.sol lines 89,
+  // 158 and 232-246), and the interface states 6-decimal precision
+  // (ICCTPFacet.sol line 77). The token is CCTPFacet.usdc(), read through the
+  // second Controller's wired `usdc()` call selector 0x3520c914 on 2026-12-16.
+  'CCTPFacet.transfer(uint256,uint32,uint64)': {
+    0: { kind: 'token', address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', symbol: 'USDC' },
+  },
 }
 
 /**
@@ -410,7 +473,6 @@ const PAU_AMOUNT_DENOMINATION: Record<string, Record<number, PauDenomination>> =
 const PAU_UNSCALED_AMOUNT: Record<string, Record<number, string>> = {
   // swap(address pool, address tokenIn, uint256 amountIn, uint256 minAmountOut, uint24 tickDelta)
   'UniswapV3Facet.swap(address,address,uint256,uint256,uint24)': {
-    2: 'counts units of tokenIn',
     3: 'counts units of the token received',
   },
   // removeLiquidity(address pool, uint256 tokenId, uint128 liquidity, TokenAmounts min, uint256 deadline)
@@ -421,12 +483,13 @@ const PAU_UNSCALED_AMOUNT: Record<string, Record<number, string>> = {
   'BasinFacet.deposit(address,address,uint256,uint256)': {
     3: 'counts Basin shares, not tokens',
   },
-  // AaveFacet.deposit(address aToken, uint256 amount) / withdraw(address aToken, uint256 amount)
+  // AaveFacet.deposit(address aToken, uint256 amount) / withdraw(address aToken, uint256 amount).
+  // The amount is the underlying token supplied or withdrawn, not aTokens.
   'AaveFacet.deposit(address,uint256)': {
-    1: 'counts units of the aToken',
+    1: 'counts units of the underlying token of the aToken',
   },
   'AaveFacet.withdraw(address,uint256)': {
-    1: 'counts units of the aToken',
+    1: 'counts units of the underlying token of the aToken',
   },
   // ERC4626Facet asset amounts. The asset is IERC4626Like(token).asset(), read
   // on chain at execution (ERC4626Facet.sol lines 104, 140, 172). It is not in
@@ -443,6 +506,20 @@ const PAU_UNSCALED_AMOUNT: Record<string, Record<number, string>> = {
   'ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)': {
     2: 'counts units of the vault asset',
   },
+  // NFATPrimeFacet amounts. Each counts units of the facility's gem token,
+  // which the facet reads as IFacilityLike(facility).gem() at execution
+  // (NFATPrimeFacet.sol lines 58, 85, 108; INFATPrimeFacet.sol lines 50, 58,
+  // 67). The gem is not in the calldata. `collect` parameter 1 is a tokenId,
+  // not an amount.
+  'NFATPrimeFacet.subscribe(address,uint256,bytes)': {
+    1: 'counts units of the facility gem token',
+  },
+  'NFATPrimeFacet.withdraw(address,uint256)': {
+    1: 'counts units of the facility gem token',
+  },
+  'NFATPrimeFacet.collect(address,uint256,uint256)': {
+    2: 'counts units of the facility gem token',
+  },
 }
 
 /** How one decoded numeric parameter reads. */
@@ -452,6 +529,11 @@ export interface PauAmountReading {
    * integer is always present in it when it is not null.
    */
   scaled: string | null
+  /**
+   * The scaled amount with its symbol and without the raw integer, for a
+   * sentence. For example "250,000 USDC". Null exactly when `scaled` is null.
+   */
+  readable: string | null
   /**
    * Why no scale is applied, as a bare clause naming what the value counts.
    * Null where the parameter is not a token amount at all — a `deadline` is a
@@ -486,6 +568,7 @@ export function readPauAmount(
     const unscaled = PAU_UNSCALED_AMOUNT[key]?.[paramIndex]
     return {
       scaled: null,
+      readable: null,
       note: unscaled ?? null,
     }
   }
@@ -495,13 +578,14 @@ export function readPauAmount(
     if (decimals === null) {
       return {
         scaled: null,
+        readable: null,
         note: `counts ${denomination.symbol}`,
       }
     }
+    const readable = `${formatUnitsLoose(value, decimals, { group: true })} ${denomination.symbol}`
     return {
-      scaled:
-        `${value.toString()} = ${formatUnitsLoose(value, decimals, { group: true })} ` +
-        `${denomination.symbol}`,
+      scaled: `${value.toString()} = ${readable}`,
+      readable,
       note: null,
     }
   }
@@ -510,6 +594,7 @@ export function readPauAmount(
   if (typeof operand !== 'string') {
     return {
       scaled: null,
+      readable: null,
       note: `is ${denomination.note}`,
     }
   }
@@ -518,6 +603,7 @@ export function readPauAmount(
   if (decimals === null) {
     return {
       scaled: null,
+      readable: null,
       note: `is ${denomination.note} (${operand})`,
     }
   }
@@ -526,10 +612,10 @@ export function readPauAmount(
   // lookalike address not in the registry yields no scaled line at all. The
   // operand itself renders in full as its own parameter, matching PAS.
   const label = knownTokenLabel(network, operand)
+  const readable = `${formatUnitsLoose(value, decimals, { group: true })} ${label ?? `units of ${operand}`}`
   return {
-    scaled:
-      `${value.toString()} = ${formatUnitsLoose(value, decimals, { group: true })} ` +
-      `${label ?? `units of ${operand}`}`,
+    scaled: `${value.toString()} = ${readable}`,
+    readable,
     note: null,
   }
 }
@@ -542,50 +628,6 @@ function knownTokenLabel(network: string, address: string): string | null {
     if (contract.address.toLowerCase() === wanted) return contract.label
   }
   return null
-}
-
-/**
- * Extra notes attached to specific facet functions, keyed by
- * `<facet contract name>.<canonical signature>`.
- *
- * These state semantics the parameter types alone do not carry. Anything not
- * listed renders with its types and values only.
- */
-export const PAU_FUNCTION_NOTES: Record<string, string> = {
-  'UniswapV3Facet.setMaxSlippage(address,uint256)':
-    'maxSlippage is keyed by pool, not token, and applies to addLiquidity and ' +
-    'removeLiquidity only — not to swap.',
-  'AaveFacet.setMaxSlippage(address,uint256)':
-    'maxSlippage is keyed by the aToken, not the underlying token, and applies to deposit.',
-  'UniswapV3Facet.setMaxTickDelta(address,uint24)':
-    'maxTickDelta is a tick count, not a percentage. It caps how far the pool price may ' +
-    'sit from its TWAP for a swap.',
-  'UniswapV3Facet.setTWAPSecondsAgo(address,uint32)':
-    'twapSecondsAgo is the TWAP lookback window, in seconds.',
-  'UniswapV3Facet.setLiquidityLowerTickBound(address,int24)':
-    'The bound is a Uniswap v3 tick, not a price, and may be negative.',
-  'UniswapV3Facet.setLiquidityUpperTickBound(address,int24)':
-    'The bound is a Uniswap v3 tick, not a price, and may be negative.',
-  'UniswapV3Facet.swap(address,address,uint256,uint256,uint24)':
-    'swap is bounded by maxTickDelta and by minAmountOut in this call, not by maxSlippage.',
-  // PSMFacet.sol line 102 and IPSMFacet.sol line 42: the argument is the USDC
-  // to receive, and the USDS spent is derived from it.
-  'PSMFacet.swapUSDSToUSDC(uint256)':
-    'usdcAmount is the USDC received, not the USDS spent. The USDS spent is ' +
-    'usdcAmount * to18ConversionFactor().',
-  // ERC4626Facet.sol lines 96-187. Parameter 0 is the vault. The asset is
-  // token.asset(), read at execution (lines 104, 140, 172).
-  'ERC4626Facet.deposit(address,uint256,uint256)':
-    'token is the ERC-4626 vault, not the asset deposited.',
-  'ERC4626Facet.withdraw(address,uint256,uint256)':
-    'token is the ERC-4626 vault, not the asset withdrawn.',
-  'ERC4626Facet.redeem(address,uint256,uint256)':
-    'token is the ERC-4626 vault, not the asset received.',
-  // ERC4626Facet.sol lines 76-89 (onlyRole(DEFAULT_ADMIN_ROLE)) and 120-123
-  // (the check in deposit). withdraw and redeem never read the rate.
-  'ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)':
-    'Moves no funds. Caps the assets per share a deposit into this vault may pay. Does not ' +
-    'bound withdraw or redeem. Requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.',
 }
 
 // --- ERC-4626 max exchange rate ---------------------------------------------
@@ -603,8 +645,10 @@ export const PAU_MAX_EXCHANGE_RATE_FUNCTIONS = new Set([
 
 /** What `setMaxExchangeRate` stores, and whether it needs a warning. */
 export interface MaxExchangeRateReading {
-  /** One sentence stating the stored value in full, or that the call reverts. */
+  /** Sentences stating the stored value in full, or that the call reverts. */
   stored: string
+  /** The stored rate, when the call stores a non-zero rate. */
+  rate?: bigint
   /** Set where the call reverts or where the ordinary reading is wrong. */
   warning?: string
 }
@@ -631,26 +675,202 @@ export function describeMaxExchangeRate(
 ): MaxExchangeRateReading {
   if (maxExpectedAssets === 0n) {
     return {
-      stored: 'Stores a max exchange rate of 0, the same value as never set.',
+      stored: 'The call stores a max exchange rate of 0. That is the same value as never set.',
       warning:
-        'A max exchange rate of 0 does NOT remove the cap. It blocks deposits into this ' +
-        'vault: any deposit whose computed rate is above 0 reverts.',
+        '⚠️ A max exchange rate of 0 does not remove the cap. It blocks deposits into this ' +
+        'vault. A deposit with a computed rate above 0 reverts.',
     }
   }
 
   if (shares === 0n) {
     return {
-      stored: 'Stores nothing: shares 0 with a non-zero maxExpectedAssets reverts.',
+      stored: 'The call reverts. It does not store a rate.',
       warning:
-        'shares is 0, so the call reverts with ERC4626Facet/zero-shares and sets nothing.',
+        '⚠️ shares is 0 and maxExpectedAssets is not 0. The call reverts with ' +
+        'ERC4626Facet/zero-shares.',
     }
   }
 
   const rate = (PAU_EXCHANGE_RATE_PRECISION * maxExpectedAssets) / shares
   return {
     stored:
-      `Stores a max exchange rate of 1e36 * ${maxExpectedAssets.toString()} / ` +
+      `The call stores a max exchange rate of 1e36 * ${maxExpectedAssets.toString()} / ` +
       `${shares.toString()} = ${rate.toString()}, rounded down. The rate counts raw asset ` +
       `units per raw share unit.`,
+    rate,
   }
+}
+
+// --- CCTP -------------------------------------------------------------------
+
+/** `CCTPFacet._ONE_HUNDRED_PERCENT`, CCTPFacet.sol line 70. */
+const CCTP_ONE_HUNDRED_PERCENT = 10_000n
+
+/** CCTPFacet.usdc(), read through call selector 0x3520c914 on 2026-12-16. */
+const CCTP_USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
+
+/** The CCTP transfer function, keyed by `<facet contract name>.<canonical signature>`. */
+export const PAU_CCTP_TRANSFER_FUNCTION = 'CCTPFacet.transfer(uint256,uint32,uint64)'
+
+/** The view a signer reads to see the mint recipient of a domain. */
+export const PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE = 'getDomainParameters(uint32)'
+
+/**
+ * Chain names of the CCTP domain identifiers, from Circle's official list:
+ * https://developers.circle.com/cctp/supported-domains, section "Domain
+ * identifiers", read on 2026-12-17.
+ *
+ * Only the domains that table lists. The page lists Noble, domain 4, in a
+ * separate "CCTP V1 (Legacy) only" section. CCTPFacet calls the CCTP V2
+ * `depositForBurn` with `maxFee` and `minFinalityThreshold` (CCTPFacet.sol
+ * lines 16-23), so domain 4 is not here. A domain not here renders as its
+ * number alone.
+ */
+export const CCTP_DOMAIN_NAMES: Readonly<Record<number, string>> = {
+  0: 'Ethereum',
+  1: 'Avalanche',
+  2: 'OP Mainnet',
+  3: 'Arbitrum',
+  5: 'Solana',
+  6: 'Base',
+  7: 'Polygon PoS',
+  8: 'Sui',
+  9: 'Aptos',
+  10: 'Unichain',
+  11: 'Linea',
+  12: 'Codex',
+  13: 'Sonic',
+  14: 'World Chain',
+  15: 'Monad',
+  16: 'Sei',
+  17: 'BNB Smart Chain',
+  18: 'XDC',
+  19: 'HyperEVM',
+  21: 'Ink',
+  22: 'Plume',
+  25: 'Starknet',
+  26: 'Arc',
+  27: 'Stellar',
+  28: 'EDGE',
+  29: 'Injective',
+  30: 'Morph',
+  31: 'Pharos',
+  32: 'Cronos',
+  33: 'Plasma',
+  37: 'X Layer',
+}
+
+/** How a CCTP domain reads in a title, a row and a sentence. */
+export interface CctpDomainReading {
+  /** "Base (CCTP domain 6)", or "CCTP domain 99" for a domain not in the list. */
+  phrase: string
+  /** "6 (Base)", or "99" for a domain not in the list. */
+  row: string
+  /** "Base", or "CCTP domain 99" for a domain not in the list. */
+  short: string
+}
+
+/** Name a CCTP domain from {@link CCTP_DOMAIN_NAMES}. */
+export function describeCctpDomain(domain: number | bigint): CctpDomainReading {
+  const id = domain.toString()
+  const name = CCTP_DOMAIN_NAMES[Number(domain)]
+  if (name === undefined) {
+    return { phrase: `CCTP domain ${id}`, row: id, short: `CCTP domain ${id}` }
+  }
+  return { phrase: `${name} (CCTP domain ${id})`, row: `${id} (${name})`, short: name }
+}
+
+/**
+ * The facts a `CCTPFacet.transfer(amount, destinationDomain, feeCapRate)` call
+ * fixes beyond its arguments, as short sentences for two rows.
+ *
+ * The fee cap. The facet splits `amount` into burns of at most the per-message
+ * burn limit, and caps each burn's fee at `burn * feeCapRate / 10000`, rounded
+ * down (CCTPFacet.sol lines 161-171). The caps of all burns add up to at most
+ * `amount * feeCapRate / 10000`, rounded down.
+ *
+ * The recipient. It is not in the call. The facet reads it from storage, keyed
+ * by `destinationDomain` (lines 147-149).
+ */
+export function describeCctpTransfer(
+  network: string,
+  args: readonly unknown[]
+): { fees: string; recipient: string } {
+  const amount = args[0] as bigint
+  const destinationDomain = args[1] as number | bigint
+  const feeCapRate = args[2] as bigint
+  const cap = (amount * feeCapRate) / CCTP_ONE_HUNDRED_PERCENT
+  // Readable units only. The raw integer stays in the amount parameter.
+  const decimals = getKnownTokenDecimals(network, CCTP_USDC)
+  const capText =
+    decimals === null
+      ? `${cap.toString()} raw units of USDC`
+      : `${formatUnitsLoose(cap, decimals, { group: true })} USDC`
+  const domain = describeCctpDomain(destinationDomain)
+  return {
+    fees:
+      `At most ${feeCapRate} basis points of the amount. ` +
+      `That is at most ${capText} for this transfer.`,
+    recipient:
+      `The call does not carry the recipient. ` +
+      `Before signing, read the recipient for ${domain.short} with ` +
+      `getDomainParameters(${destinationDomain}) on the PAU Controller.`,
+  }
+}
+
+// --- PSM --------------------------------------------------------------------
+
+/** USDS, PSMFacet.usds(), read on the PSMFacet on 2026-12-17. */
+const PSM_USDS = '0xdC035D45d973E3EC169d2276DDab16f1e407384F'
+
+/**
+ * The PSM `to18ConversionFactor` for USDC: 10 ** (18 - 6).
+ *
+ * PSMFacet.sol line 190 returns `psm.to18ConversionFactor()`, and `psm` is
+ * immutable (line 63): DssLitePsm `0xf6e72Db5454dd049d0788e411b06CfAF16853042`.
+ * DssLitePsm.sol line 70 declares `to18ConversionFactor` immutable, and line
+ * 184 sets it to `10 ** (18 - gem.decimals())`. The PSMFacet returned 1e12 on
+ * 2026-12-17.
+ */
+const PSM_USDC_TO18_CONVERSION_FACTOR = 10n ** 12n
+
+/**
+ * The USDS a `PSMFacet.swapUSDSToUSDC(usdcAmount)` call spends.
+ *
+ * Exactly `usdcAmount * 1e12` in 18-decimal units. The PSM does not charge a fee:
+ *
+ * - PSMFacet.sol line 102 computes `usdsAmount = usdcAmount * to18ConversionFactor()`.
+ * - Lines 105-113 convert that USDS to DAI through DaiUsds `usdsToDai`, which
+ *   burns and mints the same `wad` (DaiUsds.sol lines 78-83).
+ * - Line 119 calls `buyGemNoFee`, which calls `_buyGem(usr, gemAmt, 0)`
+ *   (DssLitePsm.sol lines 375-377). With a fee rate of 0, `_buyGem` takes
+ *   `gemAmt * to18ConversionFactor` DAI (lines 387-395).
+ */
+export function describePsmUsdsSpent(network: string, usdcAmount: bigint): string {
+  const usds = usdcAmount * PSM_USDC_TO18_CONVERSION_FACTOR
+  const decimals = getKnownTokenDecimals(network, PSM_USDS)
+  return decimals === null
+    ? `${usds.toString()} raw units of USDS`
+    : `${formatUnitsLoose(usds, decimals, { group: true })} USDS`
+}
+
+/**
+ * bytes32 parameters that carry an address, keyed by
+ * `<facet contract name>.<canonical signature>`, with the name the facet
+ * source gives the address.
+ *
+ * `CCTPFacet.setDomainParameters` stores `recipient` as `mintRecipient`
+ * (ICCTPFacet.sol lines 18-22 and 64).
+ */
+export const PAU_BYTES32_ADDRESS_PARAMS: Record<string, { paramIndex: number; name: string }> = {
+  'CCTPFacet.setDomainParameters(uint32,bytes32,uint32,uint32)': { paramIndex: 1, name: 'mintRecipient' },
+}
+
+/**
+ * The address in the low 20 bytes of a bytes32, checksummed, when the high 12
+ * bytes are zero. Null otherwise. No other encoding is read.
+ */
+export function bytes32LowAddress(value: unknown): Address | null {
+  if (typeof value !== 'string' || !/^0x0{24}[0-9a-fA-F]{40}$/.test(value)) return null
+  return getAddress(`0x${value.slice(26)}`)
 }
