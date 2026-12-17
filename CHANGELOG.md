@@ -8,14 +8,23 @@ All notable changes to this project are documented here.
 
 - **The PAU decoder covers the CCTP, TransferAsset and NFAT prime facets on Controller `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38`.** The dispatch table is regenerated at block 26644079. It adds 20 call selectors from three integrations: `CCTP_FACET` on CCTPFacet `0xADf62692340e46EF90336f2e75ce3b37f1148873` (10), wired at block 26478415, and `TRANSFER_ASSET_FACET` on TransferAssetFacet `0x4DA7608C331b8f135df5b985018933780eCd089D` (3) and `NFAT_PRIME_FACET` on NFATPrimeFacet `0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8` (7), wired at block 26594622. No existing entry changed. This resolves the drift reported in issues #19 and #23.
   - TransferAssetFacet `transfer` scales `amount` by the token in `asset` when that token is in the token registry.
-  - CCTPFacet `transfer` scales `amount` as USDC. It states the fee cap for the whole transfer, for example "That is at most 500 USDC for this transfer." The mint recipient is not in the call. The note names the call selector of `getDomainParameters(uint32)` on the Controller, so a signer can read the recipient before signing.
-  - CCTPFacet `setDomainParameters` shows the bytes32 `recipient` in full. When its high 12 bytes are zero, a `mintRecipient` row shows the address in the low 20 bytes. Its note states that it moves no funds and requires `DEFAULT_ADMIN_ROLE`.
+  - CCTPFacet `transfer` scales `amount` as USDC. It states the fee cap for the whole transfer, for example "That is at most 500 USDC for this transfer." The mint recipient is not in the call. A Recipient row names the call selector of `getDomainParameters(uint32)` on the Controller, so a signer can read the recipient before signing.
+  - CCTPFacet `setDomainParameters` shows the bytes32 `recipient` in full. When its high 12 bytes are zero, a Mint recipient row shows the address in the low 20 bytes. Its rows state that it does not move funds and requires `DEFAULT_ADMIN_ROLE`.
   - NFATPrimeFacet `subscribe`, `withdraw` and `collect` state that each amount counts units of the facility gem token. `subscribe` states that the ALMProxy approves the facility for up to `amount`, calls `facility.subscribe(amount, data)` and resets the approval to 0 after the call. It shows its `data` payload in full and does not decode it.
   - The other 14 new selectors are views and pure functions. They decode from the table with no special rendering.
   - The home page PAU card lists the three facets.
 
+### Changed
+
+- **PAU decodings show in plain sentences, in the format of the call-tree decodings.** Each Controller call has a short label such as "Call 2" and one sentence built from its decoded arguments, for example "The PAU Controller sends 250,000 USDC from the ALMProxy to the address in the Destination row." A sentence does not carry a hex address. Each address is in full in a labeled row with its address-book result. The facet, both selectors, the integration id and a zero ETH value are under Details, with the signature, the raw parameters and the raw calldata. The facts of the former function notes are in the sentence or in rows, as short sentences. Reference: `packages/core/src/decoders/PAU.md`, Rendering rules.
+  - A Controller call keeps its own warnings. The batch does not repeat them, so a finding counts once in the verdict. The batch takes the highest risk of its calls.
+  - A call the tool cannot name shows "Not decoded", with the reason and the `getDispatch` read in its warning.
+  - The web UI shows the PAU dispatch check above the card. A verified check does not show a banner. A mismatch withholds the decoding, as before. The review summary counts a withheld decoding as one high entry.
+  - The CLI prints the frozen-table note under the batch sentence, as a plain note.
+
 ### Fixed
 
+- **The CLI printed a repeated heading, a misplaced prefix and unneeded ratings around a decoding without plain sentences.** It printed the "Custom Decoder Analysis" heading twice for a MultiSend entry. It put the `[n]` prefix on the first line of a multi-line explanation only. It printed "Risk: medium" or "Risk: low" on a call without a finding. The CLI now prints the heading once and prefixes every line. It prints a rating only on a call with a warning or a failed check, or on a batch with such a call inside, as the call-tree view does.
 - **Every PAU transaction showed one warning that was not a finding.** The web UI read "1 warning below" and showed no warning, because it hides the PAU frozen-table note after its live check passes. The CLI read "1 warning above" for that note alone. The verdict does not count the note now. The CLI prints it as a plain note, without the warning icon.
 
 ## [0.7.0] — 2026-12-11
