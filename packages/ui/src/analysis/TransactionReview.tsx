@@ -146,7 +146,7 @@ function NestedCallList({ calls }: { calls: DecodedFunction[] }) {
  * sentences, its labeled rows, its hashes on their own lines and its
  * warnings. The signature, the detail rows, the envelope fields, the raw
  * parameters and the raw calldata are under Details. A call without a plain
- * title (for example a PAU Controller call) keeps its original layout.
+ * title keeps its original layout.
  */
 /**
  * The address in a "Signed by" row. Without an address-book label, it says so
@@ -163,10 +163,29 @@ function SignerAddress({ address }: { address: string }) {
   );
 }
 
-function NestedCallCard({ call, label }: { call: DecodedFunction; label: string }) {
+function NestedCallCard({
+  call,
+  label,
+  pauChecked = false,
+}: {
+  call: DecodedFunction;
+  label: string;
+  /**
+   * True only on the card of a call the live PAU dispatch check covers: the
+   * transaction's own call or a MultiSend entry to a PAU AdministeredAgent.
+   * That card leaves out the PAU frozen-table note, because the banner above
+   * it reports freshness. Every other card, such as a PAU batch inside an
+   * embedded Safe transaction, keeps the note. Not passed to children.
+   */
+  pauChecked?: boolean;
+}) {
   const children = call.children ?? [];
   const plain = call.title !== undefined;
-  const ownWarnings = call.warnings ?? [];
+  // The PAU frozen-table note is not a finding. A card the live check covers
+  // leaves it out. Any other card shows it as a neutral note, not in the
+  // warning box.
+  const frozenNotes = pauChecked ? [] : (call.warnings ?? []).filter((warning) => isPauFrozenTableCaveat(warning));
+  const ownWarnings = withoutPauFrozenCaveat(call.warnings);
   // A rating shows only with a finding: a warning or failed check on this
   // call, or on a call inside it. A risk level alone does not show.
   const ownFinding = hasOwnFinding(call);
@@ -252,6 +271,11 @@ function NestedCallCard({ call, label }: { call: DecodedFunction; label: string 
           ))}
         </div>
       )}
+      {frozenNotes.map((note, i) => (
+        <p key={`frozen-${i}`} className="mt-2 text-xs text-gray-600 break-words">
+          {note}
+        </p>
+      ))}
       {ownWarnings.length > 0 && (
         <div
           className={`mt-2 rounded p-2 space-y-1 border ${
@@ -391,7 +415,7 @@ function PauDispatchBanner({ results, pending }: { results: PauVerification[]; p
     <div className="mt-3 space-y-2">
       {unavailable.map((result, i) => (
         <div key={`u${i}`} className="rounded border border-amber-400 bg-amber-50 p-2 text-xs text-amber-900">
-          <p className="font-semibold">Function names NOT verified against the chain this session.</p>
+          <p className="font-semibold">The tool did not check the function names against the chain.</p>
           {result.frozenAtBlock !== undefined ? (
             <>
               <p className="mt-1">
@@ -431,13 +455,12 @@ function PauDispatchMismatchBlock({ results, calldata }: { results: PauVerificat
   return (
     <div className="mt-3 rounded border-4 border-red-500 bg-red-50 p-3">
       <p className="font-bold text-red-900">
-        DO NOT SIGN — the Controller&apos;s dispatch table does not match this build&apos;s frozen copy.
+        The Controller dispatch does not match the frozen table. Do not sign this transaction.
       </p>
       <p className="mt-2 text-sm text-red-900">
-        This build resolves a PAU call selector to a facet function through a table frozen at a
-        recorded block. For this call the Controller reports something different, so the function
-        name and arguments this build would show are not what executes. The decoding is withheld
-        rather than shown with a caveat.
+        The tool reads each PAU call selector from a table frozen at a recorded block. The
+        Controller reports a different dispatch for this call. The function and the arguments that
+        the table gives are not what executes. The tool withholds the decoding.
       </p>
       {results.map((result, i) => (
         <div key={i} className="mt-2 space-y-1">
@@ -658,9 +681,17 @@ function SourcifyDecodedView({
  * Findings to review: decoded calls with a finding of their own, anywhere in
  * a tree, by level.
  */
-function collectReviewWarnings(analyzed: AnalyzedTransaction): { high: string[]; medium: string[] } {
+function collectReviewWarnings(
+  analyzed: AnalyzedTransaction,
+  pauRefused: (key: string) => boolean
+): { high: string[]; medium: string[] } {
   const high: string[] = [];
   const medium: string[] = [];
+  // A decoding the PAU dispatch check withholds is not read. Its sentences
+  // are not shown, so the summary does not quote them. The mismatch itself is
+  // one high entry.
+  const withheld = (where: string) =>
+    high.push(`${where}: The Controller dispatch does not match the frozen table. The tool withholds the decoding.`);
   const line = (node: DecodedFunction, batch: string) =>
     `${node.location || batch ? callLocation(node, batch || undefined) : 'Safe transaction'}: ${node.title ?? node.name}`;
   const visit = (decoded: { main: DecodedFunction; nested?: DecodedFunction[] } | null | undefined, prefix: string) => {
@@ -668,8 +699,12 @@ function collectReviewWarnings(analyzed: AnalyzedTransaction): { high: string[];
     high.push(...findings.high.map((node) => line(node, prefix)));
     medium.push(...findings.medium.map((node) => line(node, prefix)));
   };
-  visit(analyzed.customDecoded, '');
-  analyzed.multiSendTxs?.forEach((item, i) => visit(item.decoded, `Call ${i + 1}`));
+  if (analyzed.customDecoded && pauRefused('top')) withheld('Safe transaction');
+  else visit(analyzed.customDecoded, '');
+  analyzed.multiSendTxs?.forEach((item, i) => {
+    if (item.decoded && pauRefused(String(i))) withheld(`Call ${i + 1}`);
+    else visit(item.decoded, `Call ${i + 1}`);
+  });
   return { high, medium };
 }
 
@@ -941,7 +976,6 @@ function TransactionReviewBody({
   }, [analyzed, transaction, multiSendTxs, network]);
 
   const security = securityState.txKey === analyzed ? securityState.result : null;
-  const reviewWarnings = collectReviewWarnings(analyzed);
   // Queued page only: the computed hash against the one the Safe API reported.
   // Proposer mode has nothing to compare with until the transaction exists.
   const hashesMatch = hashCheck.kind === 'queued' && hashes.safeTxHash === hashCheck.apiSafeTxHash;
@@ -970,6 +1004,9 @@ function TransactionReviewBody({
   const pauPending = (key: string) => pauScoped && pauChecks.pending[key] === true;
   const pauRefused = (key: string) =>
     pauResults(key).some((result) => result.status === 'mismatch');
+  // The live check covers this call: it is running or has an answer.
+  const pauChecked = (key: string) => pauScoped && key in pauChecks.pending;
+  const reviewWarnings = collectReviewWarnings(analyzed, pauRefused);
 
   return (
     <>
@@ -1267,9 +1304,17 @@ function TransactionReviewBody({
               )}
 
               {/* A call-tree decoding: the call and every call it makes, in
-                  plain words, with technical details behind a disclosure. */}
-              {customDecoded && customDecoded.main.title !== undefined && (
-                <NestedCallCard call={{ ...customDecoded.main, children: customDecoded.nested }} label="Safe transaction" />
+                  plain words, with technical details behind a disclosure. A
+                  PAU decoding shows the dispatch check banner above it. */}
+              {customDecoded && customDecoded.main.title !== undefined && !pauRefused('top') && (
+                <div className="space-y-3">
+                  <PauDispatchBanner results={pauResults('top')} pending={pauPending('top')} />
+                  <NestedCallCard
+                    call={{ ...customDecoded.main, children: customDecoded.nested }}
+                    label="Safe transaction"
+                    pauChecked={pauChecked('top')}
+                  />
+                </div>
               )}
 
               {/* Enhanced Custom Decoder */}
@@ -1429,9 +1474,14 @@ function TransactionReviewBody({
                         />
                       )}
 
-                      {/* A call-tree decoding of this entry, in plain words. */}
-                      {item.decoded && item.decoded.main.title !== undefined && (
+                      {/* A call-tree decoding of this entry, in plain words. A
+                          PAU decoding shows the dispatch check banner above it. */}
+                      {item.decoded && item.decoded.main.title !== undefined && !pauRefused(String(idx)) && (
                         <div className="mt-3">
+                          <PauDispatchBanner
+                            results={pauResults(String(idx))}
+                            pending={pauPending(String(idx))}
+                          />
                           <NestedCallCard
                             call={{
                               ...item.decoded.main,
@@ -1447,6 +1497,7 @@ function TransactionReviewBody({
                               ],
                             }}
                             label={`Call ${idx + 1}`}
+                            pauChecked={pauChecked(String(idx))}
                           />
                         </div>
                       )}
