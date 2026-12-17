@@ -55,6 +55,7 @@ import {
   type TreeContext,
   callLocation,
   actorName,
+  senderRows,
   childPath,
 } from './tree-common.js'
 
@@ -87,7 +88,14 @@ function fromRegistryResult(result: DecodedTransactionData, call: TreeCallInput,
  */
 function resolveSender(result: DecodedTransactionData, ctx: TreeContext): void {
   for (const node of flattenTree([result.main, ...(result.nested ?? [])])) {
-    if (node.title?.startsWith('The sender ')) node.title = `${actorName(ctx)} ${node.title.slice('The sender '.length)}`
+    if (node.title?.startsWith('The sender ')) {
+      node.title = `${actorName(ctx)} ${node.title.slice('The sender '.length)}`
+      // A title that points to the Sender row gets that row.
+      const sender = senderRows(ctx)
+      if (sender.length > 0 && !(node.rows ?? []).some(row => row.label === 'Sender')) {
+        node.rows = [...sender, ...(node.rows ?? [])]
+      }
+    }
     if (node.warnings) {
       node.warnings = node.warnings.map(w => (w.startsWith('⚠️ The sender ') ? `⚠️ ${actorName(ctx)} ${w.slice('⚠️ The sender '.length)}` : w))
     }

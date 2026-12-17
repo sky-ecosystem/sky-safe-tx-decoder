@@ -2,7 +2,7 @@
  * Tests for the shared PAU helpers.
  *
  * The max-slippage cases are the point of this file. The value is stored
- * INVERTED relative to the usual convention — it is the minimum acceptable
+ * INVERTED relative to the usual convention: it is the minimum acceptable
  * fraction of expected output, not the deviation allowed — so both readings of
  * the number fail dangerously in opposite directions. `0` is the worst of them:
  * the facet rejects it with max-slippage-not-set, and a signer applying the
@@ -34,31 +34,52 @@ describe('describeMaxSlippage', () => {
   it('reads 0.999e18 as a 0.1% tolerance, not 99.9% slippage', () => {
     const reading = describeMaxSlippage(999000000000000000n);
     expect(reading.value).toBe('999000000000000000');
-    expect(reading.meaning).toContain('at least 99.9% of expected');
-    expect(reading.meaning).toContain('0.1% tolerance');
+    expect(reading.meaning).toContain('at least 99.9% of the expected amount');
+    expect(reading.meaning).toContain('The tolerance is 0.1%.');
+    expect(reading.short).toBe('a 0.1% tolerance');
     expect(reading.warning).toBeUndefined();
   });
 
   it('reads 1e18 as no slippage allowed', () => {
     const reading = describeMaxSlippage(1000000000000000000n);
     expect(reading.value).toBe('1000000000000000000');
-    expect(reading.meaning).toContain('no slippage allowed');
+    expect(reading.meaning).toContain('The setting does not allow slippage.');
+    expect(reading.short).toBe('an exact match of the expected amount');
   });
 
   it('reads 0 as the unconfigured state, not zero tolerance', () => {
     const reading = describeMaxSlippage(0n);
     expect(reading.value).toBe('0');
-    expect(reading.meaning).toContain('unset');
-    expect(reading.meaning).toContain('revert');
-    expect(reading.warning).toBeDefined();
-    expect(reading.warning).toContain('does NOT mean zero tolerance');
+    expect(reading.meaning).toBe('The value 0 is the unset state.');
+    expect(reading.warning).toBe(
+      '⚠️ A max slippage of 0 does not mean zero tolerance. Operations that read it revert.'
+    );
+    expect(reading.short).toBe('0, the unset state');
   });
 
   it('warns when the value is above 1e18, which reverts every call', () => {
     const reading = describeMaxSlippage(1000000000000000001n);
-    expect(reading.warning).toContain('above 1e18');
-    expect(reading.warning).toContain('above 1e18');
-    expect(reading.warning).toContain('reverts');
+    expect(reading.warning).toBe(
+      '⚠️ A max slippage above 1e18 requires more than the expected amount. Operations that read it can revert.'
+    );
+  });
+
+  it('states the percentage exactly, without rounding', () => {
+    // A truncating rendering showed 1e18 - 1 as a 0% tolerance.
+    const nearlyExact = describeMaxSlippage(999999999999999999n);
+    expect(nearlyExact.short).toBe('a 0.0000000000000001% tolerance');
+    expect(nearlyExact.meaning).toBe(
+      'The result must be at least 99.9999999999999999% of the expected amount. ' +
+        'The tolerance is 0.0000000000000001%.'
+    );
+    const tiny = describeMaxSlippage(1n);
+    expect(tiny.meaning).toBe(
+      'The result must be at least 0.0000000000000001% of the expected amount. ' +
+        'The tolerance is 99.9999999999999999%.'
+    );
+    expect(describeMaxSlippage(10n ** 11n - 1n).meaning).toContain('at least 0.0000099999999999%');
+    expect(describeMaxSlippage(10n ** 18n + 1n).short).toBe('100.0000000000000001% of the expected amount');
+    expect(describeMaxSlippage(995000000000000000n).short).toBe('a 0.5% tolerance');
   });
 
   it('keeps the full raw integer for every case', () => {
@@ -76,6 +97,8 @@ describe('readPauAmount', () => {
     // The symbol stands alone; the address it came from is decoder metadata,
     // not calldata, and any calldata token renders in full as its own parameter.
     expect(reading.scaled).toMatch(/USDS$/);
+    // The same amount without the raw integer, for a sentence.
+    expect(reading.readable).toBe('5,000,000 USDS');
     expect(reading.note).toBeNull();
   });
 
@@ -103,14 +126,27 @@ describe('readPauAmount', () => {
       'ethereum',
       'UniswapV3Facet',
       'swap(address,address,uint256,uint256,uint24)',
-      2,
-      750000000000n,
+      3,
+      749250000000n,
       []
     );
     expect(reading.scaled).toBeNull();
     // A bare clause. The caller composes the sentence, so the reason is not
     // repeated once per parameter.
-    expect(reading.note).toBe('counts units of tokenIn');
+    expect(reading.note).toBe('counts units of the token received');
+  });
+
+  it('scales a Uniswap v3 swap amountIn by tokenIn, parameter 1', () => {
+    const reading = readPauAmount(
+      'ethereum',
+      'UniswapV3Facet',
+      'swap(address,address,uint256,uint256,uint24)',
+      2,
+      750000000000n,
+      ['0xbAFeAd7c60Ea473758ED6c6021505E8BBd7e8E5d', USDC, 750000000000n, 1n, 10]
+    );
+    expect(reading.scaled).toBe('750000000000 = 750,000 USDC');
+    expect(reading.readable).toBe('750,000 USDC');
   });
 
   it('says nothing about scale for a parameter that is not an amount', () => {
@@ -140,11 +176,11 @@ describe('readPauAmount', () => {
   });
 
   it('does not scale a facet function that shares a name with a denominated one', () => {
-    // AaveFacet.deposit(address aToken, uint256 amount) counts aTokens. The
+    // AaveFacet.deposit(address aToken, uint256 amount) counts the underlying token. The
     // denomination table is keyed by facet name for exactly this reason.
     const reading = readPauAmount('ethereum', 'AaveFacet', 'deposit(address,uint256)', 1, 1000n, []);
     expect(reading.scaled).toBeNull();
-    expect(reading.note).toContain('counts units of the aToken');
+    expect(reading.note).toBe('counts units of the underlying token of the aToken');
   });
 });
 
@@ -329,9 +365,10 @@ describe('describeMaxExchangeRate', () => {
     // 1e36 * 2e6 / 1e18: 2 USDC per share for an 18-decimal vault over USDC.
     expect(describeMaxExchangeRate(10n ** 18n, 2_000_000n)).toEqual({
       stored:
-        'Stores a max exchange rate of 1e36 * 2000000 / 1000000000000000000 = ' +
+        'The call stores a max exchange rate of 1e36 * 2000000 / 1000000000000000000 = ' +
         '2000000000000000000000000, rounded down. The rate counts raw asset units per raw ' +
         'share unit.',
+      rate: 2000000000000000000000000n,
     });
     expect(describeMaxExchangeRate(3n, 1n).stored).toContain(
       '= 333333333333333333333333333333333333,'
@@ -341,16 +378,17 @@ describe('describeMaxExchangeRate', () => {
   it('reads maxExpectedAssets 0 as blocking deposits, not as no cap', () => {
     const reading = describeMaxExchangeRate(10n ** 18n, 0n);
     expect(reading.stored).toContain('max exchange rate of 0');
-    expect(reading.warning).toContain('does NOT remove the cap');
+    expect(reading.warning).toContain('does not remove the cap');
   });
 
   it('reads both arguments 0 the same way, as the facet returns 0 before checking shares', () => {
-    expect(describeMaxExchangeRate(0n, 0n).warning).toContain('does NOT remove the cap');
+    expect(describeMaxExchangeRate(0n, 0n).warning).toContain('does not remove the cap');
   });
 
   it('warns that shares 0 with non-zero assets reverts', () => {
     const reading = describeMaxExchangeRate(0n, 1n);
-    expect(reading.stored).toContain('Stores nothing');
+    expect(reading.stored).toBe('The call reverts. It does not store a rate.');
+    expect(reading.rate).toBeUndefined();
     expect(reading.warning).toContain('ERC4626Facet/zero-shares');
   });
 });
@@ -362,7 +400,7 @@ describe('readPauAmount for ERC4626Facet', () => {
 
   it('leaves the asset amount unscaled and names its unit', () => {
     const reading = readPauAmount('ethereum', 'ERC4626Facet', DEPOSIT, 1, 10n ** 12n, [VAULT, 10n ** 12n, 1n]);
-    expect(reading).toEqual({ scaled: null, note: 'counts units of the vault asset' });
+    expect(reading).toEqual({ scaled: null, readable: null, note: 'counts units of the vault asset' });
   });
 
   it('denominates shares in the vault named by parameter 0', () => {
@@ -371,7 +409,7 @@ describe('readPauAmount for ERC4626Facet', () => {
     expect(unknown.note).toBe(`is denominated in the shares of the vault named by parameter 0 (${VAULT})`);
 
     const known = readPauAmount('ethereum', 'ERC4626Facet', DEPOSIT, 2, 10n ** 18n, [SUSDS, 1n, 10n ** 18n]);
-    expect(known).toEqual({ scaled: '1000000000000000000 = 1 sUSDS', note: null });
+    expect(known).toEqual({ scaled: '1000000000000000000 = 1 sUSDS', readable: '1 sUSDS', note: null });
   });
 
   it('does not borrow the Basin or Aave denominations for a same-named function', () => {
@@ -437,6 +475,9 @@ describe('comparePauDispatch', () => {
     })!;
     expect(mismatch.kind).toBe('not-wired');
     expect(mismatch.onChainFacet).toBeNull();
+    expect(describePauDispatchMismatch(mismatch)).toMatch(
+      /^Call selector 0x140aad6a is not wired on this Controller\. /
+    );
   });
 
   it('describes a mismatch with both values in full', () => {
