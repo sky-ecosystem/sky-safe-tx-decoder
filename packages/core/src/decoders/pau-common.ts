@@ -186,21 +186,28 @@ export function describePauDispatchMismatch(mismatch: PauDispatchMismatch): stri
 // --- The frozen-table caveat ------------------------------------------------
 
 /**
- * Opening words of the caveat a decoding carries when nothing has checked the
- * frozen dispatch table against the chain.
+ * Opening words of the caveat a decoding carries: the date of the frozen
+ * dispatch table that names its functions.
  *
  * Exported so a surface that runs the live check can recognise the exact
- * warning and drop it. The web UI does: its verification banner reports
- * freshness in all three states, and leaving this beside a green banner would
- * contradict it. The CLI keeps the caveat, because it makes no network calls
- * and has no banner.
+ * warning and drop it from a card that the check covers. The web UI does. The
+ * CLI keeps the caveat, because it makes no network calls.
  */
-export const PAU_FROZEN_TABLE_CAVEAT_PREFIX =
-  'The tool did not check the function names against the chain. They come from a table frozen at block '
+export const PAU_FROZEN_TABLE_CAVEAT_PREFIX = 'Function names are from the PAU routing table as of '
 
-/** The caveat for one frozen table, with its block and date. */
-export function pauFrozenTableCaveat(frozenAtBlock: number, frozenAtDate: string): string {
-  return `${PAU_FROZEN_TABLE_CAVEAT_PREFIX}${frozenAtBlock} (${frozenAtDate}).`
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** A frozen table date, `YYYY-MM-DD`, as `D Mon YYYY`. Any other input is returned unchanged. */
+export function formatPauTableDate(frozenAtDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(frozenAtDate)
+  const month = match ? MONTHS[Number(match[2]) - 1] : undefined
+  if (!match || !month) return frozenAtDate
+  return `${Number(match[3])} ${month} ${match[1]}`
+}
+
+/** The caveat for one frozen table, with its date. */
+export function pauFrozenTableCaveat(frozenAtDate: string): string {
+  return `${PAU_FROZEN_TABLE_CAVEAT_PREFIX}${formatPauTableDate(frozenAtDate)}.`
 }
 
 /** True for a warning produced by {@link pauFrozenTableCaveat}. */

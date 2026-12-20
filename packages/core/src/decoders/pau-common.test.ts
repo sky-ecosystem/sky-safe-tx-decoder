@@ -22,11 +22,14 @@ import {
   findPauControllerTable,
   isPauFrozenTableCaveat,
   pauFrozenTableCaveat,
+  formatPauTableDate,
   findPauWire,
   readPauAmount,
   type PauWire,
 } from './pau-common.js';
 import { PAU_DISPATCH_TABLES } from './pau-dispatch-table.js';
+import { hasOwnFinding, treeFindings } from './tree-common.js';
+import type { DecodedFunction } from './types.js';
 
 const GROVE_CONTROLLER = '0xbf83F5974B932c7D842254042717D6A2706CE5eE';
 const UNISWAP_V3_FACET = '0x445D9Dc752F269Be48250f1A180CAC4c61cE4bab';
@@ -556,12 +559,31 @@ describe('describePsmUsdsSpent', () => {
 });
 
 describe('pauFrozenTableCaveat', () => {
-  it('states that the tool did not check the names, and the block', () => {
-    const note = pauFrozenTableCaveat(26644079, '2026-12-16');
-    expect(note).toBe(
-      'The tool did not check the function names against the chain. They come from a table ' +
-        'frozen at block 26644079 (2026-12-16).'
-    );
+  it('states the table date as D Mon YYYY', () => {
+    const note = pauFrozenTableCaveat('2026-12-16');
+    expect(note).toBe('Function names are from the PAU routing table as of 16 Dec 2026.');
     expect(isPauFrozenTableCaveat(note)).toBe(true);
+  });
+
+  it('writes each table date in the same format', () => {
+    expect(pauFrozenTableCaveat('2026-10-06')).toBe('Function names are from the PAU routing table as of 6 Oct 2026.');
+    expect(formatPauTableDate('2027-01-31')).toBe('31 Jan 2027');
+    for (const table of PAU_DISPATCH_TABLES) {
+      expect(pauFrozenTableCaveat(table.frozenAtDate)).toMatch(
+        /^Function names are from the PAU routing table as of \d{1,2} [A-Z][a-z]{2} \d{4}\.$/
+      );
+    }
+  });
+
+  it('is not a finding', () => {
+    const node: DecodedFunction = {
+      name: 'batchCall',
+      signature: 'batchCall(address[],bytes[],uint256[])',
+      parameters: [],
+      warnings: [pauFrozenTableCaveat('2026-12-16')],
+      riskLevel: 'medium',
+    };
+    expect(hasOwnFinding(node)).toBe(false);
+    expect(treeFindings({ main: node })).toEqual({ high: [], medium: [] });
   });
 });

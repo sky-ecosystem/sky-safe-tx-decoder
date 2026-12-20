@@ -215,20 +215,30 @@ The next two wirings on the same Controller are also additive. Both were located
 
 ## Verification behaviour
 
-`pau-verify.ts` runs ONE `eth_call` to `Controller.getDispatches(bytes4[])` with exactly the
+`pau-verify.ts` runs ONE `eth_call` per Controller to `Controller.getDispatches(bytes4[])` with exactly the
 call selectors present in the transaction, and compares the answer to the frozen entries.
+
+The check covers these calls to a PAU AdministeredAgent:
+
+- the transaction's own call;
+- a MultiSend entry;
+- a call of an embedded Safe transaction: an `execTransaction`, as the transaction's own call or as a MultiSend entry, whose inner call, or an entry of whose inner MultiSend batch, goes to an AdministeredAgent.
+
+`pauKeyedVerificationTargets` returns the Controllers and call selectors of one call, by key. `pauEmbeddedCalls` reads the embedded calls from the `execTransaction` calldata. `mergePauVerificationTargets` joins the selectors of every call into one target per Controller. `pauVerificationFor` gives each call the part of the answer that concerns its own selectors. Each covered call has its own outcome.
 
 | Case | Condition | Behaviour |
 | --- | --- | --- |
-| verified | every frozen entry matches the chain | The decoding renders. No banner renders. |
-| unavailable | no RPC, no network, a malformed answer, or a wrong-length answer | The decoding renders. A banner states the table was frozen at block N on DATE and was not verified this session, and names the read that settles it. |
-| mismatch | at least one frozen entry differs | The decoding is **withheld**. A high-risk block states that the on-chain mapping differs, shows the frozen and on-chain facet and delegate selector in full, and shows the raw calldata. |
+| verified | every frozen entry for the call matches the chain | The decoding renders. No banner renders. The card does not show the frozen-table note. |
+| unavailable | no RPC, no network, a malformed answer, a wrong-length answer, or no frozen entry among the call selectors | The decoding renders. A banner above the card shows the frozen-table note. Its Details show the Controller, the frozen block and each call selector, in full, as rows. |
+| mismatch | at least one frozen entry for the call differs | The decoding is **withheld**. A high-risk block states that the on-chain mapping differs, shows the frozen and on-chain facet and delegate selector in full, and shows the raw calldata. The review summary counts one high entry for the call. |
 
 A transport problem never produces a mismatch. A mismatch banner that fires on a network
 hiccup is a banner a signer learns to ignore.
 
+The check goes one level of embedded Safe transaction deep. A PAU call inside a Safe transaction that is itself inside an embedded Safe transaction is not covered. Its card shows the frozen-table note.
+
 The check runs in the web UI only. **The CLI is permanently in the `unavailable` case**, and
-every decoding carries the frozen-table note, which states the frozen block and that the table was not checked.
+every decoding carries the frozen-table note.
 
 ## Max slippage
 
@@ -474,8 +484,8 @@ Other rules:
 
 ### The frozen-table caveat
 
-A decoding carries one note: `The tool did not check the function names against the chain. They come from a table frozen at block N (DATE).` It is emitted **once for the batch**, not once per call:
-it is the same for every call, and repeating it under each one buried the arguments.
+A decoding carries one note: `Function names are from the PAU routing table as of 16 Dec 2026.` The date is the `frozenAtDate` of the Controller's own table, in the format `D Mon YYYY`. It is emitted **once for the batch**, not once per call:
+it is the same for every call, and repeating it under each one buried the arguments. A batch that reaches two Controllers with different table dates carries one note for each date.
 
 Its opening words are the exported constant `PAU_FROZEN_TABLE_CAVEAT_PREFIX`, and
 `isPauFrozenTableCaveat` recognises it.
@@ -485,7 +495,7 @@ The note is not a finding. `hasOwnFinding` and `treeFindings` (`tree-common.ts`)
 | Surface | Behaviour |
 | --- | --- |
 | CLI | shows the note as plain dim text under the batch title, without the warning icon. It makes no network calls, so this note is the only freshness statement. |
-| Web UI | leaves the note out of a card that the live check covers: the transaction's own call or a MultiSend entry to an AdministeredAgent. The check reports freshness above that card: a verified result does not render a banner, the unavailable state renders a banner, and a mismatch withholds the decoding. Every other card, such as a PAU batch inside an embedded Safe transaction, shows the note as neutral text. |
+| Web UI | leaves the note out of a card that the live check covers (see Verification behaviour). The check reports above that card: a verified result does not render a banner, the unavailable state renders a banner with the same note, and a mismatch withholds the decoding. A card that the check does not cover shows the note as neutral text. |
 
 A MultiSend that carries several `call`s to the agent is several decodings, one per entry. The CLI prints the caveat once for each entry.
 

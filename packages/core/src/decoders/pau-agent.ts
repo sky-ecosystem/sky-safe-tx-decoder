@@ -32,7 +32,7 @@
  *     issue on any difference (`.github/workflows/pau-dispatch.yml`).
  *
  * This decoder stays synchronous and pure like every other `CustomDecoder`, so
- * it works offline and in the CLI. Every decoding carries the frozen-at block
+ * it works offline and in the CLI. Every decoding carries the frozen table date
  * as a batch-level note, once for the batch and not once per call, which a
  * surface that runs the live check drops. See `pauFrozenTableCaveat`.
  *
@@ -298,7 +298,7 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
   private describeCall(target: Address): DecodedFunction {
     const warnings: string[] = []
     const table = findPauControllerTable(this.tables, target)
-    if (table) warnings.push(pauFrozenTableCaveat(table.frozenAtBlock, table.frozenAtDate))
+    if (table) warnings.push(pauFrozenTableCaveat(table.frozenAtDate))
 
     const title = `The sender sends 1 call through the ${AGENT_NAME}.`
     return {
@@ -350,17 +350,15 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
     }
 
     // The frozen-table note, once for the batch rather than once per call.
-    // Repeating it under every call buried the decoded arguments, and the web
-    // UI drops it entirely because its verification banner covers freshness.
-    // One entry per distinct table, because a batch may reach two Controllers.
-    const seen = new Set<string>()
+    // Repeating it under every call buried the decoded arguments. The web UI
+    // drops it from a card that its live check covers.
+    // One entry per table date, because a batch may reach two Controllers.
+    // Two tables with the same date give the same sentence, which shows once.
     for (const target of targets) {
       const table = findPauControllerTable(this.tables, target)
       if (!table) continue
-      const key = `${table.frozenAtBlock}:${table.frozenAtDate}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      warnings.push(pauFrozenTableCaveat(table.frozenAtBlock, table.frozenAtDate))
+      const note = pauFrozenTableCaveat(table.frozenAtDate)
+      if (!warnings.includes(note)) warnings.push(note)
     }
 
     const title =
@@ -469,7 +467,7 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
   /**
    * Decode an inner call whose dispatch the frozen table covers.
    *
-   * The frozen-at block is NOT stated here. It is the same for every call in a
+   * The frozen table date is NOT stated here. It is the same for every call in a
    * batch, so it is carried once on the batch. See `pauFrozenTableCaveat`.
    */
   private decodeWiredCall(

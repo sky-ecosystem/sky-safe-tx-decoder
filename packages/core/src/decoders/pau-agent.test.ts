@@ -17,7 +17,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { AbiParameter, Address, Hex } from 'viem';
-import { encodeAbiParameters, encodeFunctionData, getAddress, parseAbi } from 'viem';
+import { encodeAbiParameters, encodeFunctionData, encodePacked, getAddress, parseAbi, size } from 'viem';
 import { decodeMultiSend } from '../security/multisend-decoder.js';
 import { PAUAdministeredAgentDecoder, createPauAgentDecoders } from './pau-agent.js';
 import { isPauFrozenTableCaveat } from './pau-common.js';
@@ -28,7 +28,12 @@ import { findForwardedCalls, isCallFullyDecoded } from '../utils/forwarded-calls
 import { decodeBuiltIn } from './call-tree.js';
 import { decoderRegistry } from './registry.js';
 import { SAFE_EXEC_TRANSACTION_ABI } from './safe-exec.js';
-import { pauVerificationTargets } from './pau-verify.js';
+import {
+  mergePauVerificationTargets,
+  pauEmbeddedCalls,
+  pauKeyedVerificationTargets,
+  pauVerificationTargets,
+} from './pau-verify.js';
 
 const GROVE_AGENT = '0xdBD17832df0e57b1732cE1C84c652E820e549BAa';
 const GROVE_CONTROLLER = '0xbf83F5974B932c7D842254042717D6A2706CE5eE';
@@ -334,20 +339,34 @@ describe('the five real Grove transactions', () => {
     }
   });
 
-  it('states the frozen block once for the batch, never on a call', () => {
+  it('states the table date once for the batch, never on a call', () => {
     const decoded = decoder.decode(agentCallFromFixture('pau-basin-withdraw-psm-burn'));
 
     const caveats = decoded.main.warnings!.filter(isPauFrozenTableCaveat);
-    expect(caveats).toHaveLength(1);
-    expect(caveats[0]).toMatch(/frozen at block \d+ \(\d{4}-\d{2}-\d{2}\)/);
+    expect(caveats).toEqual(['Function names are from the PAU routing table as of 16 Dec 2026.']);
 
     // Three calls, one caveat. Repeating it under each buried the arguments,
     // and the web UI drops it in favour of its own live-check banner.
     expect(decoded.nested).toHaveLength(3);
     for (const call of decoded.nested!) {
-      expect(call.explanation).not.toContain('frozen at block');
-      expect(call.warnings ?? []).not.toContain(expect.stringContaining('frozen at block'));
+      expect(call.explanation).not.toContain('routing table');
+      expect((call.warnings ?? []).filter(isPauFrozenTableCaveat)).toEqual([]);
     }
+  });
+
+  it('states the caveat once for a batch that reaches two Controllers with the same table date', () => {
+    const groveTable = PAU_DISPATCH_TABLES.find(table => table.controller === GROVE_CONTROLLER)!;
+    const secondTable = PAU_DISPATCH_TABLES.find(table => table.controller === SECOND_CONTROLLER)!;
+    expect(groveTable.frozenAtDate).toBe(secondTable.frozenAtDate);
+    const decoded = decoder.decode(
+      batchCall([
+        { target: GROVE_CONTROLLER, data: '0xdeadbeef' },
+        { target: SECOND_CONTROLLER, data: '0xdeadbeef' },
+      ])
+    );
+    expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat)).toEqual([
+      'Function names are from the PAU routing table as of 16 Dec 2026.',
+    ]);
   });
 
   it('does not repeat the selector-swap mechanics under every call', () => {
@@ -1560,8 +1579,73 @@ describe('a PAU batch inside an embedded Safe transaction', () => {
     expect(decoded.main.rows ?? []).toEqual([]);
   });
 
-  it('is not a target of the live check', () => {
+  it('adds the embedded PAU call to the live check targets, under its own key', () => {
+    // The outer call is not a call to the agent.
     expect(pauVerificationTargets(OTHER_SAFE, exec)).toEqual([]);
+    expect(pauEmbeddedCalls(exec)).toEqual([{ index: 0, to: SECOND_AGENT, data: inner }]);
+    expect(pauKeyedVerificationTargets('top', OTHER_SAFE, exec)).toEqual([
+      {
+        key: 'top/embedded/0',
+        target: { controller: SECOND_CONTROLLER, callSelectors: ['0xa5b7e02d'] },
+      },
+    ]);
+  });
+
+  it('adds each PAU entry of an embedded MultiSend batch, by entry index', () => {
+    const other = batchCall([
+      { target: SECOND_CONTROLLER, data: '0xd82592c1000000000000000000000000000000000000000000000000000000e8d4a5100000000000000000000000000000000000000000000000000000000000000000060000000000000000000000000000000000000000000000000000000000000005' },
+    ]);
+    const entry = (to: string, data: Hex) =>
+      encodePacked(['uint8', 'address', 'uint256', 'uint256', 'bytes'], [0, to as Address, 0n, BigInt(size(data)), data]).slice(2);
+    const packed = `0x${entry(SECOND_AGENT, inner)}${entry('0x6B175474E89094C44Da98b954EedeAC495271d0F', '0x18160ddd')}${entry(SECOND_AGENT, other)}` as Hex;
+    const multiSend = encodeFunctionData({
+      abi: parseAbi(['function multiSend(bytes transactions)']),
+      functionName: 'multiSend',
+      args: [packed],
+    });
+    const batchExec = encodeFunctionData({
+      abi: SAFE_EXEC_TRANSACTION_ABI,
+      functionName: 'execTransaction',
+      args: [
+        '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D',
+        0n,
+        multiSend,
+        1,
+        0n,
+        0n,
+        0n,
+        '0x0000000000000000000000000000000000000000',
+        '0x0000000000000000000000000000000000000000',
+        '0x',
+      ],
+    });
+    expect(pauEmbeddedCalls(batchExec).map(call => call.index)).toEqual([0, 2]);
+    const targets = pauKeyedVerificationTargets('3', OTHER_SAFE, batchExec);
+    expect(targets).toEqual([
+      { key: '3/embedded/0', target: { controller: SECOND_CONTROLLER, callSelectors: ['0xa5b7e02d'] } },
+      { key: '3/embedded/2', target: { controller: SECOND_CONTROLLER, callSelectors: ['0xd82592c1'] } },
+    ]);
+    // One getDispatches call for the Controller, with both selectors.
+    expect(mergePauVerificationTargets(targets.map(item => item.target))).toEqual([
+      { controller: SECOND_CONTROLLER, callSelectors: ['0xa5b7e02d', '0xd82592c1'] },
+    ]);
+    // The decoded execTransaction node has the entries as children, in the same order.
+    const decoded = decodeBuiltIn(OTHER_SAFE as Address, batchExec, 'ethereum', {
+      safe: '0x5555555555555555555555555555555555555555',
+    })!;
+    expect(decoded.nested![0]!.target).toBe(SECOND_AGENT);
+    expect(decoded.nested![0]!.rawCalldata).toBe(inner);
+    expect(decoded.nested![2]!.rawCalldata).toBe(other);
+  });
+
+  it('does not go into a second embedded Safe transaction', () => {
+    const outer = encodeFunctionData({
+      abi: SAFE_EXEC_TRANSACTION_ABI,
+      functionName: 'execTransaction',
+      args: [OTHER_SAFE, 0n, exec, 0, 0n, 0n, 0n, '0x0000000000000000000000000000000000000000', '0x0000000000000000000000000000000000000000', '0x'],
+    });
+    expect(pauEmbeddedCalls(outer)).toEqual([]);
+    expect(pauKeyedVerificationTargets('top', '0x5555555555555555555555555555555555555555', outer)).toEqual([]);
   });
 
   it('keeps the frozen-table note on the PAU batch node, which is not a finding', () => {

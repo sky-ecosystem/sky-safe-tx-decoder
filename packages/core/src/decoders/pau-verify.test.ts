@@ -18,7 +18,12 @@ import { fileURLToPath } from 'node:url';
 import type { Address, Hex } from 'viem';
 import { encodeAbiParameters, encodeFunctionData, parseAbi } from 'viem';
 import { decodeMultiSend } from '../security/multisend-decoder.js';
-import { pauVerificationTargets, verifyPauDispatches } from './pau-verify.js';
+import {
+  mergePauVerificationTargets,
+  pauVerificationFor,
+  pauVerificationTargets,
+  verifyPauDispatches,
+} from './pau-verify.js';
 import { findPauControllerTable, findPauWire } from './pau-common.js';
 import { PAU_DISPATCH_TABLES } from './pau-dispatch-table.js';
 
@@ -330,5 +335,71 @@ describe('verifyPauDispatches — no verdict available', () => {
     expect(result.status).toBe('unavailable');
     expect(result.unknownSelectors).toEqual(['0xdeadbeef']);
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('pauVerificationFor: one Controller answer, scoped to the selectors of one call', () => {
+  // 0xa5b7e02d is in the frozen table. 0xdeadbeef is not.
+  it('keeps a key verified when the mismatch is on a selector of another key', async () => {
+    const many: Hex[] = ['0xa5b7e02d', '0x140aad6a'];
+    const answer = frozenAnswer(many);
+    answer[1] = { facet: UNISWAP_V3_FACET, delegateSelector: '0xdeadbeef' };
+    stubDispatches(answer);
+    const merged = await verifyPauDispatches({
+      rpcUrl: RPC_URL,
+      target: { controller: GROVE_CONTROLLER, callSelectors: many },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    const first = pauVerificationFor(merged, ['0xa5b7e02d']);
+    expect(first.status).toBe('verified');
+    expect(first.callSelectors).toEqual(['0xa5b7e02d']);
+    expect(first.mismatches).toEqual([]);
+
+    const second = pauVerificationFor(merged, ['0x140aad6a']);
+    expect(second.status).toBe('mismatch');
+    expect(second.callSelectors).toEqual(['0x140aad6a']);
+    expect(second.mismatches.map(m => m.callSelector)).toEqual(['0x140aad6a']);
+  });
+
+  it('keeps every key unavailable when the Controller answer is unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, json: async () => ({}) })));
+    const merged = await verifyPauDispatches({
+      rpcUrl: RPC_URL,
+      target: { controller: GROVE_CONTROLLER, callSelectors: ['0xa5b7e02d', '0x140aad6a'] },
+    });
+    expect(merged.status).toBe('unavailable');
+    const scoped = pauVerificationFor(merged, ['0x140aad6a']);
+    expect(scoped.status).toBe('unavailable');
+    expect(scoped.callSelectors).toEqual(['0x140aad6a']);
+    expect(scoped.frozenAtDate).toBe(groveTable.frozenAtDate);
+  });
+
+  it('is unavailable for a key whose selectors have no frozen entry', async () => {
+    stubDispatches(frozenAnswer(['0xa5b7e02d']));
+    const merged = await verifyPauDispatches({
+      rpcUrl: RPC_URL,
+      target: { controller: GROVE_CONTROLLER, callSelectors: ['0xa5b7e02d', '0xdeadbeef'] },
+    });
+    expect(merged.status).toBe('verified');
+    const scoped = pauVerificationFor(merged, ['0xdeadbeef']);
+    expect(scoped.status).toBe('unavailable');
+    expect(scoped.callSelectors).toEqual(['0xdeadbeef']);
+    expect(scoped.unknownSelectors).toEqual(['0xdeadbeef']);
+  });
+});
+
+describe('mergePauVerificationTargets', () => {
+  it('makes one target per Controller, with the selectors in first-seen order', () => {
+    expect(
+      mergePauVerificationTargets([
+        { controller: GROVE_CONTROLLER, callSelectors: ['0xa5b7e02d'] },
+        { controller: '0x24169Afb34fAe4D4356BC54Bd80319131e35ca38', callSelectors: ['0xd82592c1'] },
+        { controller: GROVE_CONTROLLER.toLowerCase() as Address, callSelectors: ['0x140aad6a', '0xa5b7e02d'] },
+      ])
+    ).toEqual([
+      { controller: GROVE_CONTROLLER, callSelectors: ['0xa5b7e02d', '0x140aad6a'] },
+      { controller: '0x24169Afb34fAe4D4356BC54Bd80319131e35ca38', callSelectors: ['0xd82592c1'] },
+    ]);
   });
 });

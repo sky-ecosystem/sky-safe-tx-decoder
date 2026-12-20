@@ -19,7 +19,7 @@
  * - **mismatch** — at least one does not. REFUSE to present the decoding. The
  *   decoded arguments are not trustworthy as a description of what executes.
  * - **unavailable** — no RPC, no network, or a malformed answer. Decode
- *   normally with the frozen-at block stated as a caveat. This is also the
+ *   normally with the frozen table date stated as a caveat. This is also the
  *   permanent state of the CLI, which makes no network calls.
  *
  * Like the Sourcify fallback, this is an async layer the web UI drives. Nothing
@@ -38,6 +38,12 @@ import {
 } from './pau-common.js'
 import { PAU_DISPATCH_TABLES } from './pau-dispatch-table.js'
 import { PAU_ADMINISTERED_AGENTS, PAU_BATCH_CALL_SELECTOR, PAU_CALL_SELECTOR } from './pau-agent.js'
+import {
+  MULTISEND_SELECTOR,
+  SAFE_EXEC_TRANSACTION_SELECTOR,
+  decodeExecTransaction,
+  parseMultiSendStrict,
+} from './safe-exec.js'
 
 /** `getDispatches(bytes4[])` on the Controller. All Controllers expose it. */
 const GET_DISPATCHES_ABI = [
@@ -166,6 +172,122 @@ export function pauVerificationTargets(
   }
 
   return [...byController.values()]
+}
+
+/** One call to a PAU AdministeredAgent inside an embedded Safe transaction. */
+export interface PauEmbeddedCall {
+  /**
+   * The position of the call in the embedded Safe transaction: 0 for a single
+   * call, the entry index for a MultiSend batch. It is the index of the call
+   * among the children of the decoded `execTransaction` node.
+   */
+  index: number
+  to: Address
+  data: Hex
+}
+
+/**
+ * The calls to a PAU AdministeredAgent that an `execTransaction` call carries.
+ * Pure: it reads calldata, nothing else.
+ *
+ * It reads the shape that `decodeSafeExecNode` renders: one inner call, or a
+ * delegatecall to `multiSend` whose entries are the calls. It goes one level
+ * deep. A PAU call inside a further embedded Safe transaction is not returned.
+ */
+export function pauEmbeddedCalls(data: Hex): PauEmbeddedCall[] {
+  if (data.slice(0, 10).toLowerCase() !== SAFE_EXEC_TRANSACTION_SELECTOR) return []
+  const exec = decodeExecTransaction(data)
+  if (!exec) return []
+  let calls: PauEmbeddedCall[]
+  if (exec.data.slice(0, 10).toLowerCase() === MULTISEND_SELECTOR && exec.operation === 1) {
+    const parsed = parseMultiSendStrict(exec.data)
+    if (!parsed.ok) return []
+    calls = parsed.entries.map((entry, index) => ({ index, to: entry.to, data: entry.data }))
+  } else if (exec.data.length > 2) {
+    calls = [{ index: 0, to: exec.to, data: exec.data }]
+  } else {
+    return []
+  }
+  return calls.filter(call =>
+    PAU_ADMINISTERED_AGENTS.some(agent => agent.address.toLowerCase() === call.to.toLowerCase())
+  )
+}
+
+/** The key of an embedded PAU call, under the key of the call that carries it. */
+export function pauEmbeddedKey(parentKey: string, index: number): string {
+  return `${parentKey}/embedded/${index}`
+}
+
+/**
+ * The targets of the live check for one call of a transaction, by key: the
+ * call itself under `key`, and each PAU call in an embedded Safe transaction
+ * under {@link pauEmbeddedKey}. Pure.
+ */
+export function pauKeyedVerificationTargets(
+  key: string,
+  to: string,
+  data: Hex,
+  tables: readonly PauControllerTable[] = PAU_DISPATCH_TABLES
+): Array<{ key: string; target: PauVerificationTarget }> {
+  const out = pauVerificationTargets(to, data, tables).map(target => ({ key, target }))
+  for (const call of pauEmbeddedCalls(data)) {
+    const embeddedKey = pauEmbeddedKey(key, call.index)
+    for (const target of pauVerificationTargets(call.to, call.data, tables)) {
+      out.push({ key: embeddedKey, target })
+    }
+  }
+  return out
+}
+
+/**
+ * One target per Controller, with the selectors of every target for it, in
+ * the order they first appear. The live check makes one `eth_call` per
+ * Controller for the whole transaction.
+ */
+export function mergePauVerificationTargets(
+  targets: readonly PauVerificationTarget[]
+): PauVerificationTarget[] {
+  const byController = new Map<string, PauVerificationTarget>()
+  for (const target of targets) {
+    const key = target.controller.toLowerCase()
+    const existing = byController.get(key)
+    if (!existing) {
+      byController.set(key, { controller: target.controller, callSelectors: [...target.callSelectors] })
+      continue
+    }
+    for (const selector of target.callSelectors) {
+      if (!existing.callSelectors.includes(selector)) existing.callSelectors.push(selector)
+    }
+  }
+  return [...byController.values()]
+}
+
+/**
+ * The part of a Controller's result that concerns `callSelectors`, the
+ * selectors of one call. The status is what a check of those selectors alone
+ * gives: unavailable when the Controller check was unavailable or none of the
+ * selectors has a frozen entry, mismatch when one of them differs, and
+ * verified otherwise.
+ */
+export function pauVerificationFor(result: PauVerification, callSelectors: readonly Hex[]): PauVerification {
+  const mine = (selector: Hex) => callSelectors.some(own => own.toLowerCase() === selector.toLowerCase())
+  const scoped: PauVerification = {
+    ...result,
+    callSelectors: result.callSelectors.filter(mine),
+    unknownSelectors: result.unknownSelectors.filter(mine),
+    mismatches: result.mismatches.filter(mismatch => mine(mismatch.callSelector)),
+  }
+  if (result.status === 'unavailable') return scoped
+  if (scoped.callSelectors.length === 0) {
+    return {
+      ...scoped,
+      status: 'unavailable',
+      mismatches: [],
+      callSelectors: [...callSelectors],
+      reason: 'no frozen entry among these selectors to check',
+    }
+  }
+  return { ...scoped, status: scoped.mismatches.length > 0 ? 'mismatch' : 'verified' }
 }
 
 /**
