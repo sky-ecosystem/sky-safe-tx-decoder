@@ -262,13 +262,28 @@ export function decodeSafeExecNode(call: TreeCallInput, ctx: TreeContext): Decod
     } else {
       node.title = isOuterSafe ? embeddedSafeTransactionTitle(undefined, parsed.entries.length, signatures.length > 2) : node.title
       if (parsed.trailing) {
+        // Bytes after the multiSend argument, or a multiSend calldata that is
+        // not a standard encoding, in which case `trailing` is the whole
+        // calldata. The bytes go in a row, never in the sentence.
         node.trailingCalldata = parsed.trailing
-        warn(
-          node,
-          'medium',
-          `⚠️ The multiSend calldata of the embedded Safe transaction does not re-encode exactly. The bytes that ` +
-            `differ: ${parsed.trailing}. Ask the proposer for the reason before signing.`
-        )
+        const extra = parsed.trailing.toLowerCase() !== data.toLowerCase()
+        if (extra) {
+          const count = (parsed.trailing.length - 2) / 2
+          node.rows = [...(node.rows ?? []), { label: 'Extra multiSend bytes', value: parsed.trailing }]
+          warn(
+            node,
+            'medium',
+            `⚠️ The multiSend calldata of the embedded Safe transaction has ${count} ${count === 1 ? 'byte' : 'bytes'} ` +
+              `after its calls. The signed hash includes them. Confirm the contract expects them.`
+          )
+        } else {
+          node.rows = [...(node.rows ?? []), { label: 'multiSend calldata', value: parsed.trailing }]
+          warn(
+            node,
+            'medium',
+            '⚠️ The multiSend calldata of the embedded Safe transaction is malformed. Ask the proposer for the reason before signing.'
+          )
+        }
       }
       node.children = parsed.entries.map((entry, i) => {
         const path = childPath(call.path, i + 1)

@@ -1,0 +1,22 @@
+{
+  "description": "maxAmount is 0. LIMIT_USDS_MINT set to 0 with slope 0.",
+  "version": "1.3.0",
+  "transaction": {
+    "safe": "0xfeEDfaCeFeEdFaceFEedFACefEEDFaCEfEeDfAce",
+    "to": "0xb7E61Df6CAb0A51E9A5dab1A7DD3f942dDe5b929",
+    "value": "0",
+    "data": "0x91cc936a000000000000000000000000e016ae733a77ba77e7907aaa749394fc5e75c0e1cb0537d5e5dba65a8edbac12555995860e5b8e1b70996011edb1ca8173e56d3c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "operation": 0,
+    "safeTxGas": "0",
+    "baseGas": "0",
+    "gasPrice": "0",
+    "gasToken": "0x0000000000000000000000000000000000000000",
+    "refundReceiver": "0x0000000000000000000000000000000000000000",
+    "nonce": "38",
+    "safeTxHash": "0x9bc5ca2c4dd65ff8a80c4266c0c3ebc273c25fbff7f52983808190792ba6a37b",
+    "isExecuted": false,
+    "isSuccessful": null,
+    "confirmations": [],
+    "dataDecoded": null
+  }
+}

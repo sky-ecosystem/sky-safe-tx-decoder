@@ -57,7 +57,7 @@
 import type { AbiParameter, Address, Hex } from 'viem'
 import { decodeFunctionData, parseAbi } from 'viem'
 import type { CustomDecoder, DecodedFunction, DecodedTransactionData } from './types.js'
-import { checkReencode } from './sky-common.js'
+import { applyReencode, checkReencode, withExplanation } from './sky-common.js'
 import { contractName } from './tree-common.js'
 import {
   findPauControllerTable,
@@ -227,7 +227,7 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
       // A batch of one. The ETH value is msg.value, which the calldata does not
       // carry, so it is passed as null rather than as a guessed zero.
       const [target, call] = decodedArgs as [Address, Hex]
-      nested = [this.decodeControllerCall(target, call, null, 0)]
+      nested = [decodePauControllerCall({ network: this.network, tables: this.tables }, target, call, null, 'Call 1')]
       main = this.describeCall(target)
     } else {
       const [targets, calls, values] = decodedArgs as [
@@ -236,7 +236,7 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
         readonly bigint[],
       ]
       nested = targets.map((target, i) =>
-        this.decodeControllerCall(target, calls[i] ?? '0x', values[i] ?? 0n, i)
+        decodePauControllerCall({ network: this.network, tables: this.tables }, target, calls[i] ?? '0x', values[i] ?? 0n, `Call ${i + 1}`)
       )
       main = this.describeBatch(targets, calls, values)
     }
@@ -248,40 +248,26 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
 
     // A nested re-encode mismatch means the displayed parameters are not the
     // bytes being signed, which is the same category as an outer mismatch.
-    const hardFailures = nested.flatMap(call => call.warnings ?? []).filter(isHardFailure)
+    // Read from the structured signal, never from the warning text.
+    const nestedFailures = nested.filter(call => call.reencodeFailure !== undefined)
 
-    if (reencode.status === 'trailing') {
-      // Trailing bytes leave the decoded parameters correct, so this is a
-      // warning about bytes the display does not cover, not a reason to
-      // distrust the display. It stays out of generalWarnings, which the UI
-      // renders as "decoder verification failed". See spbeam.ts.
-      main.warnings = [...(main.warnings ?? []), ...reencode.warnings]
-      main.trailingCalldata = reencode.trailing
-      if (main.riskLevel !== 'high') main.riskLevel = 'medium'
-      return {
-        main,
-        nested,
-        isMulticall: true,
-        ...(hardFailures.length > 0 ? { generalWarnings: hardFailures } : {}),
-      }
+    // Trailing bytes on the outer call leave the decoded parameters correct,
+    // so they are a warning about bytes the display does not cover, not a
+    // reason to distrust the display. They stay out of generalWarnings, which
+    // the UI renders as "decoder verification failed".
+    // A failed outer check withholds the whole decoding, the forwarded calls
+    // included: they were read from the same unverified arguments.
+    applyReencode(main, reencode)
+    if (main.reencodeFailure) {
+      return { main, isMulticall: false, generalWarnings: [...reencode.warnings] }
     }
-
-    if (reencode.status !== 'exact') {
-      main.warnings = [...(main.warnings ?? []), ...reencode.warnings]
-      main.riskLevel = 'high'
-      return {
-        main,
-        nested,
-        isMulticall: true,
-        generalWarnings: [...reencode.warnings, ...hardFailures],
-      }
-    }
+    const generalWarnings = [...new Set(nestedFailures.flatMap(call => call.warnings ?? []))]
 
     return {
       main,
       nested,
       isMulticall: true,
-      ...(hardFailures.length > 0 ? { generalWarnings: hardFailures } : {}),
+      ...(generalWarnings.length > 0 ? { generalWarnings } : {}),
     }
   }
 
@@ -374,240 +360,242 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
       riskLevel: 'medium',
     }
   }
+}
 
-  /**
-   * Decode one inner call to a PAU Controller.
-   *
-   * Every failure path names the reason precisely, because "undecodable" tells
-   * a signer nothing about whether to worry.
-   */
-  private decodeControllerCall(
-    target: Address,
-    data: Hex,
-    value: bigint | null,
-    index: number
-  ): DecodedFunction {
-    const location = `Call ${index + 1}`
-    const eth = ethValue(value)
+/** What decoding a Controller call needs: the network and the frozen tables. */
+export interface PauCallContext {
+  network: string
+  tables: readonly PauControllerTable[]
+}
 
-    if (data.length < 10) {
-      return withExplanation({
-        name: 'not decoded',
-        signature: 'no 4-byte selector',
-        parameters: [],
-        target,
-        rawCalldata: data,
-        location,
-        title: 'Not decoded. The call does not have a 4-byte selector.',
-        rows: eth.rows,
-        detailRows: eth.detailRows,
-        explanation: '',
-        warnings: [
-          `⚠️ The call to the address in the Contract row does not have a 4-byte selector. The ` +
-            `tool cannot name the function. Verify the raw calldata by hand before signing.`,
-        ],
-        riskLevel: 'high',
-      })
-    }
+/**
+ * Decode one call to a PAU Controller, as the Controller receives it.
+ *
+ * Used for each call an AdministeredAgent forwards, and for the inner call of
+ * a PAS Configurator `callControllerAction`. `value` is the ETH the call
+ * carries, or null when it is not in the calldata. `location` names where the
+ * call sits.
+ *
+ * Every failure path names the reason precisely, because "undecodable" tells
+ * a signer nothing about whether to worry.
+ */
+export function decodePauControllerCall(
+  ctx: PauCallContext,
+  target: Address,
+  data: Hex,
+  value: bigint | null,
+  location: string
+): DecodedFunction {
+  const eth = ethValue(value)
 
-    const callSelector = selectorOf(data)
-    const table = findPauControllerTable(this.tables, target)
-
-    if (!table) {
-      return withExplanation({
-        name: 'not decoded',
-        signature: callSelector,
-        parameters: [],
-        target,
-        rawCalldata: data,
-        location,
-        title: 'Not decoded. The tool does not hold a PAU dispatch table for this address.',
-        rows: [{ label: 'Call selector', value: callSelector }, ...eth.rows],
-        detailRows: eth.detailRows,
-        explanation: '',
-        warnings: [
-          `⚠️ The address in the Contract row is not a PAU Controller that the tool holds a ` +
-            `dispatch table for. The tool cannot name the function. Verify the raw calldata by ` +
-            `hand before signing. If the address is a PAU Controller, read getDispatch on it ` +
-            `with the selector in the Call selector row. Decode the call against the facet that ` +
-            `getDispatch names.`,
-        ],
-        riskLevel: 'high',
-      })
-    }
-
-    const wire = findPauWire(table, callSelector)
-
-    if (!wire) {
-      return withExplanation({
-        name: 'not decoded',
-        signature: callSelector,
-        parameters: [],
-        target,
-        rawCalldata: data,
-        location,
-        title: 'Not decoded. The call selector is not in the frozen dispatch table.',
-        rows: [{ label: 'Call selector', value: callSelector }, ...eth.rows],
-        detailRows: eth.detailRows,
-        explanation: '',
-        warnings: [
-          `⚠️ The selector in the Call selector row is not in the frozen dispatch table of the ` +
-            `PAU Controller in the Contract row. The table is frozen at block ` +
-            `${table.frozenAtBlock} (${table.frozenAtDate}). A selector wired after that block ` +
-            `is not in the table. Read getDispatch on the Controller with that selector. Decode ` +
-            `the call against the facet that getDispatch names before signing.`,
-        ],
-        riskLevel: 'high',
-      })
-    }
-
-    return this.decodeWiredCall(wire, target, data, value, location)
+  if (data.length < 10) {
+    return withExplanation({
+      name: 'not decoded',
+      signature: 'no 4-byte selector',
+      parameters: [],
+      target,
+      rawCalldata: data,
+      location,
+      title: 'Not decoded. The call does not have a 4-byte selector.',
+      rows: eth.rows,
+      detailRows: eth.detailRows,
+      explanation: '',
+      warnings: ['⚠️ Before signing, verify the raw calldata by hand.'],
+      riskLevel: 'high',
+    })
   }
 
-  /**
-   * Decode an inner call whose dispatch the frozen table covers.
-   *
-   * The frozen table date is NOT stated here. It is the same for every call in a
-   * batch, so it is carried once on the batch. See `pauFrozenTableCaveat`.
-   */
-  private decodeWiredCall(
-    wire: PauWire,
-    controller: Address,
-    data: Hex,
-    value: bigint | null,
-    location: string
-  ): DecodedFunction {
-    // The Controller forwards msg.data[4:] verbatim under the delegate
-    // selector. Rebuilding exactly those bytes is what makes the decode, and
-    // the re-encode check below, describe what the facet receives.
-    const delegateData = `${wire.delegateSelector}${data.slice(10)}` as Hex
+  const callSelector = selectorOf(data)
+  const table = findPauControllerTable(ctx.tables, target)
 
-    let args: readonly unknown[] = []
-    let decodeFailed: string | null = null
-
-    try {
-      const decoded = decodeFunctionData({ abi: [wire.abi], data: delegateData })
-      args = (decoded.args ?? []) as readonly unknown[]
-    } catch (error) {
-      // viem's shortMessage is one sentence. Its full message carries the
-      // ABI and the calldata again, which the details already hold.
-      decodeFailed =
-        error instanceof Error
-          ? ((error as Error & { shortMessage?: string }).shortMessage ?? error.message).replace(/\.+$/, '')
-          : String(error)
-    }
-
-    // What a signer does not act on: how the Controller routes the call.
-    const eth = ethValue(value)
-    const detailRows: Row[] = [
-      ...(wire.facetName ? [{ label: 'Facet', value: wire.facetName }] : []),
-      { label: 'Facet address', value: wire.facet },
-      { label: 'Call selector (sent)', value: wire.callSelector },
-      { label: 'Delegate selector (executed)', value: wire.delegateSelector },
-      {
-        label: 'Integration id',
-        value: `${wire.integrationId}${wire.integrationLabel ? ` (${wire.integrationLabel})` : ''}`,
-      },
-      ...eth.detailRows,
-    ]
-
-    if (decodeFailed) {
-      return withExplanation({
-        name: 'not decoded',
-        signature: wire.signature,
-        parameters: [],
-        target: controller,
-        rawCalldata: data,
-        location,
-        title: `Not decoded. The arguments do not decode as ${wire.signature}.`,
-        rows: eth.rows,
-        detailRows,
-        explanation: '',
-        warnings: [
-          `⚠️ The arguments do not decode as ${wire.signature}: ${decodeFailed}. Verify the raw ` +
-            `calldata by hand before signing.`,
-        ],
-        riskLevel: 'high',
-      })
-    }
-
-    const key = `${wire.facetName}.${wire.signature}`
-    const inputs = wire.abi.inputs ?? []
-    const parameters: DecodedFunction['parameters'] = []
-
-    for (let i = 0; i < inputs.length; i++) {
-      const input = inputs[i]
-      if (!input) continue
-      const name = input.name || `arg${i}`
-      const raw = args[i]
-
-      if (PAU_MAX_SLIPPAGE_FUNCTIONS.has(key) && i === 1) {
-        const reading = describeMaxSlippage(raw as bigint, PAU_MAX_SLIPPAGE_ZERO_REVERTS[key] ?? '')
-        parameters.push({ name, type: input.type, value: reading.row })
-        continue
-      }
-
-      if (typeof raw === 'bigint' && /^uint\d*$/.test(input.type)) {
-        const reading = readPauAmount(this.network, wire.facetName, wire.signature, i, raw, args)
-        // A bare integer keeps the UI's decimals picker live, which is what a
-        // signer needs where the scale is undetermined. A scaled string is only
-        // emitted where the facet source pins the denomination.
-        parameters.push({ name, type: input.type, value: reading.scaled ?? raw })
-        continue
-      }
-
-      parameters.push({ name, type: input.type, value: renderValue(input, raw) })
-    }
-
-    // The call selector of getDomainParameters on the same facet, for a CCTP
-    // transfer, so a signer can read the recipient before signing.
-    let domainParametersSelector: string | null = null
-    if (key === PAU_CCTP_TRANSFER_FUNCTION) {
-      const table = findPauControllerTable(this.tables, controller)
-      domainParametersSelector =
-        table?.wires.find(
-          candidate =>
-            candidate.facet.toLowerCase() === wire.facet.toLowerCase() &&
-            candidate.signature === PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE
-        )?.callSelector ?? null
-    }
-
-    const described = describeWiredCall(this.network, wire, args, domainParametersSelector)
-    detailRows.push(...described.detailRows)
-    const warnings = [...described.warnings]
-
-    // Re-encode against the bytes the facet receives. The selector swap is the
-    // Controller's own behaviour, so proving the decoded arguments reproduce
-    // `delegateData` proves they reproduce the signed calldata past its first
-    // four bytes, which are shown separately and in full.
-    const reencode = checkReencode([wire.abi], wire.abi.name, args, delegateData)
-    if (reencode.status !== 'exact') warnings.push(...reencode.warnings)
-
+  if (!table) {
     return withExplanation({
-      name: wire.abi.name,
+      name: 'not decoded',
+      signature: callSelector,
+      parameters: [],
+      target,
+      rawCalldata: data,
+      location,
+      title: 'Not decoded. The address in the Contract row does not have a frozen PAU dispatch table.',
+      rows: [{ label: 'Call selector', value: callSelector }, ...eth.rows],
+      detailRows: eth.detailRows,
+      explanation: '',
+      warnings: [
+        '⚠️ Before signing, read getDispatch on the address in the Contract row with the selector in the ' +
+          'Call selector row, and decode the call against the facet it names. If the address is not a PAU ' +
+          'Controller, verify the raw calldata by hand.',
+      ],
+      riskLevel: 'high',
+    })
+  }
+
+  const wire = findPauWire(table, callSelector)
+
+  if (!wire) {
+    return withExplanation({
+      name: 'not decoded',
+      signature: callSelector,
+      parameters: [],
+      target,
+      rawCalldata: data,
+      location,
+      title: 'Not decoded. The call selector is not in the frozen dispatch table.',
+      rows: [{ label: 'Call selector', value: callSelector }, ...eth.rows],
+      detailRows: [
+        ...eth.detailRows,
+        { label: 'Dispatch table frozen at block', value: `${table.frozenAtBlock} (${table.frozenAtDate})` },
+      ],
+      explanation: '',
+      warnings: [
+        '⚠️ The selector in the Call selector row is not in the frozen dispatch table of this Controller. ' +
+          'Before signing, read getDispatch on the Controller with that selector and decode the call against ' +
+          'the facet it names.',
+      ],
+      riskLevel: 'high',
+    })
+  }
+
+  return decodeWiredCall(ctx, wire, target, data, value, location)
+}
+
+/**
+ * Decode an inner call whose dispatch the frozen table covers.
+ *
+ * The frozen table date is NOT stated here. It is the same for every call in a
+ * batch, so it is carried once on the batch. See `pauFrozenTableCaveat`.
+ */
+function decodeWiredCall(
+  ctx: PauCallContext,
+  wire: PauWire,
+  controller: Address,
+  data: Hex,
+  value: bigint | null,
+  location: string
+): DecodedFunction {
+  // The Controller forwards msg.data[4:] verbatim under the delegate
+  // selector. Rebuilding exactly those bytes is what makes the decode, and
+  // the re-encode check below, describe what the facet receives.
+  const delegateData = `${wire.delegateSelector}${data.slice(10)}` as Hex
+
+  let args: readonly unknown[] = []
+  let decodeFailed: string | null = null
+
+  try {
+    const decoded = decodeFunctionData({ abi: [wire.abi], data: delegateData })
+    args = (decoded.args ?? []) as readonly unknown[]
+  } catch (error) {
+    // viem's shortMessage is one sentence. Its full message carries the
+    // ABI and the calldata again, which the details already hold.
+    decodeFailed =
+      error instanceof Error
+        ? ((error as Error & { shortMessage?: string }).shortMessage ?? error.message).replace(/\.+$/, '')
+        : String(error)
+  }
+
+  // What a signer does not act on: how the Controller routes the call.
+  const eth = ethValue(value)
+  const detailRows: Row[] = [
+    ...(wire.facetName ? [{ label: 'Facet', value: wire.facetName }] : []),
+    { label: 'Facet address', value: wire.facet },
+    { label: 'Call selector (sent)', value: wire.callSelector },
+    { label: 'Delegate selector (executed)', value: wire.delegateSelector },
+    {
+      label: 'Integration id',
+      value: `${wire.integrationId}${wire.integrationLabel ? ` (${wire.integrationLabel})` : ''}`,
+    },
+    ...eth.detailRows,
+  ]
+
+  if (decodeFailed) {
+    return withExplanation({
+      name: 'not decoded',
       signature: wire.signature,
-      parameters,
+      parameters: [],
       target: controller,
       rawCalldata: data,
       location,
-      // Trailing bytes inside the forwarded call. The outer call re-encodes
-      // exactly in that case, so only this call can carry the signal.
-      ...(reencode.status === 'trailing' ? { trailingCalldata: reencode.trailing } : {}),
-      title: described.title,
-      rows: [...described.rows, ...eth.rows],
-      detailRows,
+      title: `Not decoded. The arguments do not decode as ${wire.signature}.`,
+      rows: eth.rows,
+      detailRows: [...detailRows, { label: 'Decode error', value: decodeFailed }],
       explanation: '',
-      warnings,
-      riskLevel:
-        reencode.status === 'mismatch' || reencode.status === 'unverifiable'
-          ? 'high'
-          : // Bytes after the arguments are a finding at least medium, as on the
-            // outer call, so a view with trailing bytes still counts.
-            reencode.status === 'trailing' || isStateChanging(wire)
-            ? 'medium'
-            : 'low',
+      warnings: [`⚠️ The arguments do not decode as ${wire.signature}. Before signing, verify the raw calldata by hand.`],
+      riskLevel: 'high',
     })
   }
+
+  const key = `${wire.facetName}.${wire.signature}`
+  const inputs = wire.abi.inputs ?? []
+  const parameters: DecodedFunction['parameters'] = []
+
+  for (let i = 0; i < inputs.length; i++) {
+    const input = inputs[i]
+    if (!input) continue
+    const name = input.name || `arg${i}`
+    const raw = args[i]
+
+    if (PAU_MAX_SLIPPAGE_FUNCTIONS.has(key) && i === 1) {
+      const reading = describeMaxSlippage(raw as bigint, PAU_MAX_SLIPPAGE_ZERO_REVERTS[key] ?? '')
+      parameters.push({ name, type: input.type, value: reading.row })
+      continue
+    }
+
+    if (typeof raw === 'bigint' && /^uint\d*$/.test(input.type)) {
+      const reading = readPauAmount(ctx.network, wire.facetName, wire.signature, i, raw, args)
+      // A bare integer keeps the UI's decimals picker live, which is what a
+      // signer needs where the scale is undetermined. A scaled string is only
+      // emitted where the facet source pins the denomination.
+      parameters.push({ name, type: input.type, value: reading.scaled ?? raw })
+      continue
+    }
+
+    parameters.push({ name, type: input.type, value: renderValue(input, raw) })
+  }
+
+  // The call selector of getDomainParameters on the same facet, for a CCTP
+  // transfer, so a signer can read the recipient before signing.
+  let domainParametersSelector: string | null = null
+  if (key === PAU_CCTP_TRANSFER_FUNCTION) {
+    const table = findPauControllerTable(ctx.tables, controller)
+    domainParametersSelector =
+      table?.wires.find(
+        candidate =>
+          candidate.facet.toLowerCase() === wire.facet.toLowerCase() &&
+          candidate.signature === PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE
+      )?.callSelector ?? null
+  }
+
+  const described = describeWiredCall(ctx.network, wire, args, domainParametersSelector)
+  detailRows.push(...described.detailRows)
+  const warnings = [...described.warnings]
+
+  // Re-encode against the bytes the facet receives. The selector swap is the
+  // Controller's own behaviour, so proving the decoded arguments reproduce
+  // `delegateData` proves they reproduce the signed calldata past its first
+  // four bytes, which are shown separately and in full.
+  const reencode = checkReencode([wire.abi], wire.abi.name, args, delegateData, 'Forwarded calldata')
+
+  const node: DecodedFunction = {
+    name: wire.abi.name,
+    signature: wire.signature,
+    parameters,
+    target: controller,
+    rawCalldata: data,
+    location,
+    title: described.title,
+    rows: [...described.rows, ...eth.rows],
+    detailRows,
+    explanation: '',
+    warnings,
+    riskLevel: isStateChanging(wire) ? 'medium' : 'low',
+  }
+  // Trailing bytes inside the forwarded call add their warning and row, and
+  // at least medium risk, so a view with trailing bytes still counts. The
+  // outer call re-encodes exactly in that case, so only this call carries
+  // the signal. A failed check withholds the decoding. The ETH value is from
+  // the batch, which re-encodes, so its row stays.
+  applyReencode(node, reencode)
+  if (node.reencodeFailure) node.rows = [...(node.rows ?? []), ...eth.rows]
+  return withExplanation(node)
 }
 
 /** Build one decoder per known AdministeredAgent. */
@@ -643,20 +631,6 @@ function ethValue(value: bigint | null): { rows: Row[]; detailRows: Row[] } {
   }
   if (value === 0n) return { rows: [], detailRows: [{ label: 'ETH value', value: '0 wei' }] }
   return { rows: [{ label: 'ETH sent', value: `${value.toString()} wei` }], detailRows: [] }
-}
-
-/**
- * Set a node's explanation to the plain text of its title and rows. The
- * renderers show the title and rows. The explanation serves a renderer that
- * shows only text.
- */
-function withExplanation(fn: DecodedFunction): DecodedFunction {
-  fn.explanation = [
-    fn.title ?? fn.name,
-    ...(fn.rows ?? []).map(row => `${row.label}: ${row.value}`),
-    ...(fn.detailRows ?? []).map(row => `${row.label}: ${row.value}`),
-  ].join('\n')
-  return fn
 }
 
 /** A unix timestamp with its UTC date, or the raw integer when it is out of range. */
@@ -1140,9 +1114,4 @@ function selectorOf(data: Hex): Hex {
 
 function isStateChanging(wire: PauWire): boolean {
   return wire.stateMutability !== 'view' && wire.stateMutability !== 'pure'
-}
-
-/** Warnings that mean the display does not describe the signed bytes. */
-function isHardFailure(warning: string): boolean {
-  return warning.includes('DECODED DATA DOES NOT MATCH RAW CALLDATA')
 }

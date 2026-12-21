@@ -144,7 +144,7 @@ The text follows one register:
 
 The decoders raise only warnings that apply to any use of these contracts:
 
-- a call or batch that is not decoded, and calldata that does not re-encode exactly;
+- a call or batch that is not decoded, and malformed calldata, which does not re-encode to itself;
 - a gas refund in an embedded Safe transaction: a non-zero `safeTxGas`, `baseGas` or `gasPrice`, or a non-zero `gasToken` or `refundReceiver`;
 - a delegatecall to an untrusted target in an embedded Safe transaction;
 - a delegatecall entry, to anything other than a known Safe library, in a batch run by the regular MultiSend (v1.3.0 `0xA238CBeb142c10Ef7Ad8442C6D1f9E89e07e7761`, `0x998739BFdAAdde7C933B942a68053933098f9EDa`; v1.4.1 `0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526`) or by an unknown batch contract. Under MultiSendCallOnly the entry is stated as a fact: MultiSendCallOnly rejects delegatecall entries, so the transaction reverts. An invalid operation is also stated as a revert fact;

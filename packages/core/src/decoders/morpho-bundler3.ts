@@ -407,13 +407,14 @@ function decodeFlashLoan(
         ? 'The 1 step below executes before the flash loan is repaid.'
         : `The ${n} steps below execute before the flash loan is repaid.`)
     if (bundle.trailing) {
+      // The bytes go in a row. The sentence states the count and the action.
       node.trailingCalldata = bundle.trailing
+      node.rows = [...(node.rows ?? []), { label: 'Extra callback bytes', value: bundle.trailing }]
       warn(
         node,
         'medium',
-        `⚠️ The callback has ${bundle.extraBytes} extra ${bundle.extraBytes === 1 ? 'byte' : 'bytes'} after the ` +
-          `flash loan steps: ${bundle.trailing}. Morpho Bundler3 ignores the extra bytes. Ask the proposer for the ` +
-          `reason before signing.`
+        `⚠️ The flash loan callback has ${bundle.extraBytes} ${bundle.extraBytes === 1 ? 'byte' : 'bytes'} after ` +
+          `the flash loan steps. The signed hash includes them. Confirm the contract expects them.`
       )
     }
   }

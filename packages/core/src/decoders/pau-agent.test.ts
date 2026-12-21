@@ -21,6 +21,7 @@ import { encodeAbiParameters, encodeFunctionData, encodePacked, getAddress, pars
 import { decodeMultiSend } from '../security/multisend-decoder.js';
 import { PAUAdministeredAgentDecoder, createPauAgentDecoders } from './pau-agent.js';
 import { isPauFrozenTableCaveat } from './pau-common.js';
+import { REENCODE_MISMATCH_WARNING } from './sky-common.js';
 import { PAU_DISPATCH_TABLES } from './pau-dispatch-table.js';
 import { contractName, hasOwnFinding, treeFindings } from './tree-common.js';
 import type { DecodedFunction } from './types.js';
@@ -402,28 +403,27 @@ describe('the five real Grove transactions', () => {
   });
 });
 
-describe('a Controller this build holds no table for', () => {
+describe('a Controller without a frozen table', () => {
   const UNKNOWN_CONTROLLER = '0x0DD65461610Fe5b65cE50A870B10ED0F3d24d8C2';
   const decoded = decoder.decode(
     batchCall([{ target: UNKNOWN_CONTROLLER, data: '0xa5b7e02d000000000000000000000000000000000000000000000000000000000000002a' }])
   );
   const call = decoded.nested![0]!;
 
-  it('refuses to name the call', () => {
+  it('states that the address does not have a frozen table', () => {
     expect(call.name).toBe('not decoded');
-    expect(call.title).toBe('Not decoded. The tool does not hold a PAU dispatch table for this address.');
+    expect(call.title).toBe('Not decoded. The address in the Contract row does not have a frozen PAU dispatch table.');
     expect(call.riskLevel).toBe('high');
-    expect(call.warnings!.join('\n')).toContain(
-      'The address in the Contract row is not a PAU Controller that the tool holds a dispatch table for.'
-    );
   });
 
-  it('tells the signer to verify the calldata, and the read that settles it for a Controller', () => {
+  it('tells the signer the read that settles it, and to verify the calldata otherwise', () => {
     const warning = call.warnings!.join('\n');
-    expect(warning).toContain('Verify the raw calldata by hand before signing.');
-    expect(warning).toContain(
-      'If the address is a PAU Controller, read getDispatch on it with the selector in the Call selector row.'
-    );
+    expect(call.warnings).toEqual([
+      '⚠️ Before signing, read getDispatch on the address in the Contract row with the selector in the ' +
+        'Call selector row, and decode the call against the facet it names. If the address is not a PAU ' +
+        'Controller, verify the raw calldata by hand.',
+    ]);
+    expect(warning).not.toMatch(/the tool/i);
     // A selector is in a row, not in a sentence.
     expect(warning).not.toContain('0xa5b7e02d');
     expect(call.title).not.toContain('0xa5b7e02d');
@@ -456,17 +456,15 @@ describe('a call selector the frozen table does not hold', () => {
     expect(call.riskLevel).toBe('high');
   });
 
-  it('says the mapping is on-chain state and names the frozen block', () => {
-    const warning = call.warnings!.join('\n');
-    expect(warning).toContain('The selector in the Call selector row is not in the frozen dispatch table');
-    expect(warning).not.toContain('0xdeadbeef');
-    expect(warning).toMatch(/frozen at block \d+ \(\d{4}-\d{2}-\d{2}\)/);
-    expect(warning).toContain('A selector wired after that block is not in the table.');
+  it('states the fact and the read that settles it, with the frozen block in the details', () => {
+    expect(call.warnings).toEqual([
+      '⚠️ The selector in the Call selector row is not in the frozen dispatch table of this Controller. ' +
+        'Before signing, read getDispatch on the Controller with that selector and decode the call against ' +
+        'the facet it names.',
+    ]);
+    expect(call.warnings!.join('\n')).not.toContain('0xdeadbeef');
+    expect(detail(call, 'Dispatch table frozen at block')).toMatch(/^\d+ \(\d{4}-\d{2}-\d{2}\)$/);
     expect(call.target).toBe(GROVE_CONTROLLER);
-  });
-
-  it('tells the signer which read settles it', () => {
-    expect(call.warnings!.join('\n')).toContain('Read getDispatch on the Controller with that selector.');
   });
 });
 
@@ -625,19 +623,21 @@ describe('batch-level checks', () => {
     expect(row(decoded.nested![0]!, 'ETH sent')).toBe('1 wei');
   });
 
-  it('names a call whose arguments do not decode, with viem\'s short message only', () => {
+  it('names a call whose arguments do not decode, with viem\'s short message in the details only', () => {
     // mint(uint256) through call selector 0xa5b7e02d with a 5-byte argument.
     const decoded = decoder.decode(batchCall([{ target: GROVE_CONTROLLER, data: '0xa5b7e02d0000000001' }]));
     const call = decoded.nested![0]!;
     expect(call.name).toBe('not decoded');
     expect(call.title).toBe('Not decoded. The arguments do not decode as mint(uint256).');
     expect(call.riskLevel).toBe('high');
-    const warning = call.warnings!.join('\n');
-    expect(warning).toMatch(/^⚠️ The arguments do not decode as mint\(uint256\): .+\. Verify the raw calldata by hand before signing\.$/);
+    expect(call.warnings).toEqual([
+      '⚠️ The arguments do not decode as mint(uint256). Before signing, verify the raw calldata by hand.',
+    ]);
     // The full viem message repeats the calldata and names the viem version.
-    expect(warning).not.toContain('Version: viem');
-    expect(warning).not.toContain('\n');
-    expect(warning).toContain('is too small for given parameters. Verify');
+    const error = detail(call, 'Decode error')!;
+    expect(error).toContain('is too small for given parameters');
+    expect(error).not.toContain('Version: viem');
+    expect(error).not.toContain('\n');
   });
 
   it('flags a call with no 4-byte selector', () => {
@@ -655,7 +655,8 @@ describe('batch-level checks', () => {
       },
     ]);
     const decoded = decoder.decode((clean + 'deadbeef') as Hex);
-    expect(decoded.main.warnings!.join('\n')).toMatch(/Extra|trailing/i);
+    expect(decoded.main.warnings!.join('\n')).toContain('4 bytes after the decoded parameters');
+    expect(decoded.main.rows).toContainEqual({ label: 'Extra calldata', value: '0xdeadbeef' });
   });
 
   it('carries no per-call rows, so a call is never listed twice', () => {
@@ -981,14 +982,14 @@ describe('AdministeredAgent.call', () => {
       {
         target: '0x0DD65461610Fe5b65cE50A870B10ED0F3d24d8C2',
         data: REAL.withdraw,
-        title: 'Not decoded. The tool does not hold a PAU dispatch table for this address.',
-        mustMention: 'is not a PAU Controller that the tool holds a dispatch table for',
+        title: 'Not decoded. The address in the Contract row does not have a frozen PAU dispatch table.',
+        mustMention: 'read getDispatch on the address in the Contract row',
       },
       {
         target: SECOND_CONTROLLER,
         data: '0x',
         title: 'Not decoded. The call does not have a 4-byte selector.',
-        mustMention: 'does not have a 4-byte selector',
+        mustMention: 'Before signing, verify the raw calldata by hand.',
       },
     ];
     for (const { target, data, title, mustMention } of cases) {
@@ -1010,7 +1011,7 @@ describe('AdministeredAgent.call', () => {
 
   it('reports trailing calldata on call rather than decoding around it', () => {
     const decoded = second.decode((REAL_NONCE_23 + 'deadbeef') as Hex);
-    expect(decoded.main.warnings!.join('\n')).toMatch(/Extra|trailing/i);
+    expect(decoded.main.warnings!.join('\n')).toContain('4 bytes after the decoded parameters');
     expect(decoded.main.riskLevel).toBe('medium');
   });
 
@@ -1398,7 +1399,8 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     const { decoded, call } = viaBatch('0x3520c914ab');
     expect(call.trailingCalldata).toBe('0xab');
     expect(call.riskLevel).toBe('medium');
-    expect(call.warnings!.join('\n')).toMatch(/Extra calldata/);
+    expect(call.warnings!.join('\n')).toContain('1 byte after the decoded parameters');
+    expect(call.rows).toContainEqual({ label: 'Extra calldata', value: '0xab' });
     expect(treeFindings(decoded).medium).toEqual([call]);
     expect(isCallFullyDecoded({ data: encodeCall('0x3520c914ab'), custom: decoded, decoded: false })).toBe(false);
   });
@@ -1411,17 +1413,70 @@ describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller
     expect(isCallFullyDecoded({ data, custom: decoded, decoded: false })).toBe(false);
   });
 
-  it('refuses a non-canonical TransferAssetFacet.transfer as a re-encode mismatch', () => {
+  it('withholds a non-canonical TransferAssetFacet.transfer as a re-encode mismatch', () => {
     // The destination word carries a non-zero byte above its 20-byte address.
     // The decoder reads the low 20 bytes, so the decoded call re-encodes to
     // different bytes than the calldata.
     const canonical = CALLS.transferAsset.slice(10);
     const dirty = `0x56ebb17a${canonical.slice(0, 64)}01${canonical.slice(66)}` as Hex;
     const { decoded, call } = viaBatch(dirty);
+    const clean = viaBatch(CALLS.transferAsset).call;
+
     expect(call.riskLevel).toBe('high');
-    expect(call.warnings!.join('\n')).toContain('DECODED DATA DOES NOT MATCH RAW CALLDATA');
+    expect(call.reencodeFailure).toBe('mismatch');
+    expect(call.warnings).toEqual([REENCODE_MISMATCH_WARNING]);
+    // The decoding is withheld: a neutral title, no decoded rows, details or
+    // parameters.
+    expect(call.title).toBe('Not decoded. The calldata is malformed.');
+    expect(call.title).not.toBe(clean.title);
+    expect(call.parameters).toEqual([]);
+    expect(call.detailRows).toBeUndefined();
+    expect(call.rows!.map(row => row.label)).toEqual(['Function', 'Standard encoding', 'Forwarded calldata']);
+    expect(call.rows![0]!.value).toBe('transfer(address,address,uint256)');
+    // The compared bytes carry the delegate selector, because that is what
+    // the facet receives. The selector is the frozen table's.
+    const wire = PAU_DISPATCH_TABLES.find(table => table.controller === SECOND_CONTROLLER)!.wires.find(
+      w => w.callSelector === '0x56ebb17a'
+    )!;
+    expect(call.rows![2]!.value).toBe(`${wire.delegateSelector}${dirty.slice(10)}`);
+    expect(call.target).toBe(SECOND_CONTROLLER);
+    expect(call.rawCalldata).toBe(dirty);
     expect(decoded.main.riskLevel).toBe('high');
-    expect(decoded.generalWarnings!.join('\n')).toContain('DECODED DATA DOES NOT MATCH RAW CALLDATA');
+    expect(decoded.generalWarnings).toEqual([REENCODE_MISMATCH_WARNING]);
+    expect(treeFindings(decoded).high).toEqual([call]);
+  });
+
+  it('withholds the whole batch, its calls included, when the outer call does not re-encode', () => {
+    // A non-zero byte above the first target address of batchCall. The
+    // targets array element sits in word 4 after the selector.
+    const clean = batchCall([{ target: SECOND_CONTROLLER, data: CALLS.transferAsset }]);
+    const at = 10 + 4 * 64;
+    const dirty = `${clean.slice(0, at)}01${clean.slice(at + 2)}` as Hex;
+    const decoded = second.decode(dirty);
+
+    expect(decoded.main.reencodeFailure).toBe('mismatch');
+    expect(decoded.main.title).toBe('Not decoded. The calldata is malformed.');
+    expect(decoded.main.warnings).toEqual([REENCODE_MISMATCH_WARNING]);
+    expect(decoded.main.parameters).toEqual([]);
+    expect(decoded.main.rows).toEqual([
+      { label: 'Function', value: 'batchCall(address[],bytes[],uint256[])' },
+      { label: 'Standard encoding', value: clean },
+      { label: 'Raw calldata', value: dirty },
+    ]);
+    expect(decoded.nested).toBeUndefined();
+    expect(decoded.isMulticall).toBe(false);
+    expect(decoded.main.riskLevel).toBe('high');
+    expect(decoded.generalWarnings).toEqual([REENCODE_MISMATCH_WARNING]);
+    expect(treeFindings(decoded).high).toEqual([decoded.main]);
+  });
+
+  it('still shows the decoding of a call with trailing bytes', () => {
+    const { call } = viaBatch(`${CALLS.transferAsset}ff` as Hex);
+    const clean = viaBatch(CALLS.transferAsset).call;
+    expect(call.title).toBe(clean.title);
+    expect(call.parameters).toEqual(clean.parameters);
+    expect(call.rows).toContainEqual({ label: 'Extra calldata', value: '0xff' });
+    expect(call.reencodeFailure).toBeUndefined();
   });
 
   it('still flags the Controller call in a one-layer decoding of call, for an agent no decoder covers', () => {

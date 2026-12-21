@@ -224,7 +224,9 @@ The check covers these calls to a PAU AdministeredAgent:
 - a MultiSend entry;
 - a call of an embedded Safe transaction: an `execTransaction`, as the transaction's own call or as a MultiSend entry, whose inner call, or an entry of whose inner MultiSend batch, goes to an AdministeredAgent.
 
-`pauKeyedVerificationTargets` returns the Controllers and call selectors of one call, by key. `pauEmbeddedCalls` reads the embedded calls from the `execTransaction` calldata. `mergePauVerificationTargets` joins the selectors of every call into one target per Controller. `pauVerificationFor` gives each call the part of the answer that concerns its own selectors. Each covered call has its own outcome.
+It also covers the inner call of a PAS Configurator `callControllerAction`, as the transaction's own call or as a MultiSend entry, when the controller is a PAU Controller with a frozen table. `pauControllerActionTargets` reads the Controller and the inner call selector. The outcome belongs to the decoded inner call, the child of the controller action: verified hides the child's frozen-table note, mismatch withholds the child's decoding with one high summary entry, and unavailable shows the note in a banner above the child. The CLI shows the note on the child.
+
+`pauKeyedVerificationTargets` returns the Controllers and call selectors of one call, by key. `pauEmbeddedCalls` reads the embedded calls from the `execTransaction` calldata. `pauControllerActionCall` reads the inner call of a controller action. `mergePauVerificationTargets` joins the selectors of every call into one target per Controller. `pauVerificationFor` gives each call the part of the answer that concerns its own selectors. Each covered call has its own outcome.
 
 | Case | Condition | Behaviour |
 | --- | --- | --- |
@@ -510,15 +512,22 @@ the table above.
 decoder shows the facet function name, which is accurate for behaviour but is not the name of
 the selector sent. Both selectors are shown so this cannot be mistaken.
 
-**It does not decode a Controller it holds no table for.** The call renders as `Not decoded`.
-Its warning states that the address in the Contract row is not a PAU Controller that the tool
-holds a table for, and asks for a check of the raw calldata by hand. It names the `getDispatch`
-read for the case that the address is a PAU Controller. A Call selector row holds the selector.
-The call keeps the full calldata and sets `riskLevel: 'high'`.
+**It does not decode a Controller without a frozen table.** The call renders as "Not decoded. The
+address in the Contract row does not have a frozen PAU dispatch table." A Call selector row holds
+the selector. Its warning asks the signer to read `getDispatch` on the address with that selector
+and decode the call against the facet it names, or, if the address is not a PAU Controller, to
+verify the raw calldata by hand. The call keeps the full calldata and sets `riskLevel: 'high'`.
 
 **It does not decode a call selector absent from the table.** The call renders as `Not decoded`,
-with a Call selector row. Its warning names the frozen block and the `getDispatch` read that
-settles it.
+with a Call selector row. Its warning reads "The selector in the Call selector row is not in the
+frozen dispatch table of this Controller. Before signing, read getDispatch on the Controller with
+that selector and decode the call against the facet it names." The frozen block and date are in
+the details.
+
+**A call without a 4-byte selector** renders as "Not decoded. The call does not have a 4-byte
+selector." with the warning "Before signing, verify the raw calldata by hand." **Arguments that
+do not decode** render as "Not decoded. The arguments do not decode as <signature>." with the
+warning "Before signing, verify the raw calldata by hand." The decode error is in the details.
 
 **It does not check roles.** A call the facet restricts to `DEFAULT_ADMIN_ROLE` still decodes through the agent, which holds `ALLOCATOR_ROLE` only. For `setMaxExchangeRate` and `setDomainParameters` a Role row under the details names the required role. The role gates of the other facets were not read for this.
 
@@ -691,8 +700,8 @@ executed mainnet transactions from Grove's allocator Safe
 | 12 | `pau-uniswap-v3-remove-liquidity` | `0x84e559568bab4ffe12b7070587094f314bf20fdaea62474974d8c3993474658e` |
 
 Each fixture carries the real payload with the Safe address replaced by the mock sentinel
-`0xfeEDfaCeFeEdFaceFEedFACefEEDFaCEfEeDfAce`. The recomputed hash therefore does not match the
-recorded `safeTxHash`, and the app reports that rather than faking a pass.
+`0xfeEDfaCeFeEdFaceFEedFACefEEDFaCEfEeDfAce`. Its `safeTxHash` is the one computed for the
+sentinel Safe, not the recorded on-chain one, so the app shows the match state.
 
 `pau-agent.test.ts` reads these fixture files directly, so a fixture that stops decoding fails
 the test suite rather than only looking wrong in a browser.

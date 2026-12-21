@@ -13,9 +13,10 @@ import { encodeAbiParameters, keccak256, parseAbiParameters, type Hex } from 'vi
 import {
   RATE_LIMIT_KEYS,
   UINT256_MAX,
-  formatRateLimitAmount,
-  formatRateLimitSlope,
   isUnlimitedAmount,
+  rateLimitAmountText,
+  rateLimitPerDayText,
+  rateLimitPerSecondText,
   rateLimitBaseHash,
   unsearchableShapeReason,
   resolveRateLimitKey,
@@ -240,10 +241,10 @@ describe('resolveRateLimitKey — Grove\'s live key set', () => {
     // meters a 1e18-normalised sum across both tokens; keyed by token and pool
     // it meters raw 6-decimal token amounts. Reading one as the other is a
     // factor of 10^12.
-    ['0xd3384d5424cd179640223010fed859f38b86b26e5e0b9ee88b87321b98882f57', 'LIMIT_UNISWAP_V3_DEPOSIT', '(1e18-normalised)'],
+    ['0xd3384d5424cd179640223010fed859f38b86b26e5e0b9ee88b87321b98882f57', 'LIMIT_UNISWAP_V3_DEPOSIT', 'normalised units'],
     ['0x89c0cb8c17898781d7c1776eafcf73fd0b570659ad5c3791ddcbefe66b001541', 'LIMIT_UNISWAP_V3_DEPOSIT', 'AUSD'],
     ['0x71efb11b03476e40dcc1ade629d360114fcbf838d70a3211270f69414ba9a187', 'LIMIT_UNISWAP_V3_DEPOSIT', 'USDC'],
-    ['0xbe8cbf4b779bbe60101d88f64a8afcc8fdf78863df4303da9047b66fcf427734', 'LIMIT_UNISWAP_V3_WITHDRAW', '(1e18-normalised)'],
+    ['0xbe8cbf4b779bbe60101d88f64a8afcc8fdf78863df4303da9047b66fcf427734', 'LIMIT_UNISWAP_V3_WITHDRAW', 'normalised units'],
     ['0xf353a8cb19089be9c21260f788c98069b2cef6a8a4bf9d061b3e5e7629a85671', 'LIMIT_UNISWAP_V3_WITHDRAW', 'AUSD'],
     ['0x17c7a2da0785bd1ad67b8207080dbc243cfc4e573cbac18a68d0bd4b788a1dfc', 'LIMIT_UNISWAP_V3_WITHDRAW', 'USDC'],
     ['0x7dd93dac252469b97c259284118454a6a09efd0e5f781dec59acc240f8f88402', 'LIMIT_UNISWAP_V3_SWAP', 'AUSD'],
@@ -321,61 +322,85 @@ describe('isUnlimitedAmount', () => {
   });
 });
 
-describe('formatRateLimitAmount', () => {
+describe('rateLimitAmountText', () => {
   const usds = { symbol: 'USDS', decimals: 18 };
   const usdc = { symbol: 'USDC', decimals: 6 };
 
-  it('should label the unlimited sentinel and still show its full value', () => {
-    const out = formatRateLimitAmount(UINT256_MAX);
-    expect(out).toContain('UNLIMITED');
-    expect(out).toContain(UINT256_MAX.toString());
+  it('should name the type(uint256).max sentinel unlimited', () => {
+    expect(rateLimitAmountText(UINT256_MAX, usds)).toBe('unlimited');
+    expect(rateLimitAmountText(UINT256_MAX)).toBe('unlimited');
   });
 
   it('should scale to whole tokens with grouping', () => {
-    expect(formatRateLimitAmount(5_000_000_000_000_000_000_000_000n, usds)).toContain(
-      '5,000,000 USDS'
-    );
+    expect(rateLimitAmountText(5_000_000_000_000_000_000_000_000n, usds)).toBe('5,000,000 USDS');
   });
 
   it('should apply 6 decimals for a USDC-denominated key', () => {
-    expect(formatRateLimitAmount(5_000_000_000_000n, usdc)).toContain('5,000,000 USDC');
+    expect(rateLimitAmountText(5_000_000_000_000n, usdc)).toBe('5,000,000 USDC');
   });
 
-  it('should always retain the raw integer', () => {
-    expect(formatRateLimitAmount(5_000_000_000_000n, usdc)).toContain('5000000000000');
+  it('should keep a fraction exactly', () => {
+    expect(rateLimitAmountText(1_500_000n, usdc)).toBe('1.5 USDC');
   });
 
-  it('should say the denomination is undetermined rather than guess', () => {
-    const out = formatRateLimitAmount(1234n);
-    expect(out).toContain('1234');
-    expect(out).toContain('denomination not determined');
+  it('should state raw units when the key does not fix a denomination', () => {
+    expect(rateLimitAmountText(1234n)).toBe('1234 raw units');
   });
 });
 
-describe('formatRateLimitSlope', () => {
+describe('rateLimitPerDayText', () => {
   const usds = { symbol: 'USDS', decimals: 18 };
+  const usdc = { symbol: 'USDC', decimals: 6 };
 
-  it('should call out a zero slope as never refilling', () => {
-    expect(formatRateLimitSlope(0n)).toContain('never refills');
+  it('should state a zero slope as 0 per day', () => {
+    expect(rateLimitPerDayText(0n, usds)).toBe('0 USDS per day');
   });
 
-  it('should convert units per second into units per day', () => {
-    // 57870370370370370370 wei/s ≈ 5,000,000 USDS/day — the live Grove value
-    const out = formatRateLimitSlope(57_870_370_370_370_370_370n, usds);
-    expect(out).toContain('57870370370370370370 per second');
-    expect(out).toContain('4,999,999.999999999999968');
-    expect(out).toContain('USDS per day');
+  it('should round to a whole number of tokens at or above 1 token per day', () => {
+    // 57870370370370370370 per second is 4,999,999.999999999999968 USDS per
+    // day, the live Grove value.
+    expect(rateLimitPerDayText(57_870_370_370_370_370_370n, usds)).toBe('about 5,000,000 USDS per day');
+    expect(rateLimitPerDayText(11_574_074_074_074_074_074n, usds)).toBe('about 1,000,000 USDS per day');
   });
 
-  it('should treat a zero slope on an unlimited key as required, not as a hazard', () => {
-    const out = formatRateLimitSlope(0n, usds, { unlimitedMax: true });
-    expect(out).toContain('required for an unlimited key');
-    expect(out).not.toContain('never refills');
+  it('should state an exact whole number without about', () => {
+    // 1 USDC per second is exactly 86,400 USDC per day.
+    expect(rateLimitPerDayText(10n ** 6n, usdc)).toBe('86,400 USDC per day');
   });
 
-  it('should still give a per-day figure when the denomination is unknown', () => {
-    const out = formatRateLimitSlope(100n);
-    expect(out).toContain('100 per second');
-    expect(out).toContain('8640000 per day');
+  it('should round below 1 token to 6 decimals', () => {
+    // 1234567890123 per second is 0.1066666657066272 USDS per day.
+    expect(rateLimitPerDayText(1_234_567_890_123n, usds)).toBe('about 0.106667 USDS per day');
+    // 1e12 per second is exactly 0.0864 USDS per day, without about.
+    expect(rateLimitPerDayText(1_000_000_000_000n, usds)).toBe('0.0864 USDS per day');
+  });
+
+  it('should not say about when 6 decimals hold the value exactly', () => {
+    // 1e14 per second is 8.64 USDS per day, rounded to a whole token. 1e10
+    // per second is exactly 0.000864 USDS per day.
+    expect(rateLimitPerDayText(100_000_000_000_000n, usds)).toBe('about 9 USDS per day');
+    expect(rateLimitPerDayText(10_000_000_000n, usds)).toBe('0.000864 USDS per day');
+    // A 6-decimal token is always exact.
+    expect(rateLimitPerDayText(1n, usdc)).toBe('0.0864 USDC per day');
+  });
+
+  it('should state a slope too small for 6 decimals as less than 0.000001', () => {
+    expect(rateLimitPerDayText(1n, usds)).toBe('less than 0.000001 USDS per day');
+  });
+
+  it('should give the exact raw per-day figure when the denomination is unknown', () => {
+    expect(rateLimitPerDayText(100n)).toBe('8640000 raw units per day');
+  });
+});
+
+describe('rateLimitPerSecondText', () => {
+  it('should give the exact per-second value with its scale', () => {
+    expect(rateLimitPerSecondText(69_444_444_444_444_444_444n, { symbol: 'USDS', decimals: 18 })).toBe(
+      '69444444444444444444 per second (69.444444444444444444 USDS per second)'
+    );
+  });
+
+  it('should give the raw integer when the denomination is unknown', () => {
+    expect(rateLimitPerSecondText(100n)).toBe('100 raw units per second');
   });
 });

@@ -4,8 +4,10 @@
 
 import { describe, it, expect } from 'vitest';
 import type { Hex } from 'viem';
+import { encodeFunctionData, parseAbi, stringToHex } from 'viem';
 import { StUsdsRateSetterDecoder } from './stusds-rate-setter.js';
 import { isCallFullyDecoded } from '../utils/forwarded-calls.js';
+import type { DecodedFunction } from './types.js';
 
 const ADDRESS = '0x30784615252B13E1DbE2bDf598627eaC297Bf4C5';
 
@@ -17,6 +19,27 @@ const SET_CALLDATA: Hex =
   '000000000000000000053861e2053273628ccc8485b2fb3ec920000000000000' +
   '0000000000000000000000000000000000000000019d971e4fe8401e74000000';
 
+const USR = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
+const RAD = 10n ** 45n;
+const WAD = 10n ** 18n;
+
+const ABI = parseAbi([
+  'function file(bytes32 what, uint256 data)',
+  'function file(bytes32 id, bytes32 what, uint256 data)',
+  'function rely(address usr)',
+  'function deny(address usr)',
+  'function kiss(address usr)',
+  'function diss(address usr)',
+]);
+
+const b32 = (text: string): Hex => stringToHex(text, { size: 32 });
+const encode = (functionName: string, args: readonly unknown[]): Hex =>
+  encodeFunctionData({ abi: ABI, functionName, args } as never);
+
+function row(main: DecodedFunction, label: string): string | undefined {
+  return main.rows?.find(r => r.label === label)?.value;
+}
+
 describe('StUsdsRateSetterDecoder', () => {
   const decoder = new StUsdsRateSetterDecoder();
 
@@ -26,42 +49,126 @@ describe('StUsdsRateSetterDecoder', () => {
     });
 
     it('should reject any other contract address', () => {
-      expect(decoder.canDecode('0x36B072ed8AFE665E3Aa6DaBa79Decbec63752b22', SET_CALLDATA)).toBe(
-        false
-      );
+      expect(decoder.canDecode('0x36B072ed8AFE665E3Aa6DaBa79Decbec63752b22', SET_CALLDATA)).toBe(false);
     });
   });
 
   describe('set(uint256,uint256,uint256,uint256)', () => {
-    it('should decode all four parameters', () => {
+    it('should title the call and give one row per value, in readable units', () => {
       const { main } = decoder.decode(SET_CALLDATA);
 
-      expect(main.name).toBe('set');
       expect(main.signature).toBe('set(uint256,uint256,uint256,uint256)');
-      expect(main.parameters).toHaveLength(4);
-      expect(main.parameters.map(p => p.name)).toEqual(['strBps', 'dutyBps', 'line', 'cap']);
+      expect(main.title).toBe('The sender sets the stUSDS savings rate, stability fee, debt ceiling and supply cap.');
+      expect(main.rows).toEqual([
+        { label: 'Savings rate', value: '6.25% (625 bps)' },
+        { label: 'Stability fee', value: '7% (700 bps)' },
+        { label: 'Debt ceiling', value: '500,000,000 USDS' },
+        { label: 'Supply cap', value: '500,000,000 USDS' },
+      ]);
+      expect(main.warnings).toBeUndefined();
+      expect(main.riskLevel).toBe('low');
     });
 
-    it('should convert both rates from basis points to percent', () => {
+    it('should keep the raw values in the parameters, without a drip note', () => {
       const { main } = decoder.decode(SET_CALLDATA);
-
-      expect(String(main.parameters[0]!.value)).toBe('625 bps (6.25%)');
-      expect(String(main.parameters[1]!.value)).toBe('700 bps (7.00%)');
+      expect(main.parameters.map(p => [p.name, p.value])).toEqual([
+        ['strBps', 625n],
+        ['dutyBps', 700n],
+        ['line', 500_000_000n * RAD],
+        ['cap', 500_000_000n * WAD],
+      ]);
+      expect(main.detailRows?.some(r => r.label === 'Drip')).toBe(false);
     });
 
-    it('should show line scaled down from RAD and cap as a raw integer', () => {
-      const { main, } = decoder.decode(SET_CALLDATA);
+    it('should show a fraction of the debt ceiling exactly', () => {
+      const data = encodeFunctionData({
+        abi: parseAbi(['function set(uint256 strBps, uint256 dutyBps, uint256 line, uint256 cap)']),
+        functionName: 'set',
+        args: [0n, 0n, RAD + RAD / 2n, WAD / 4n],
+      });
+      const { main } = decoder.decode(data);
+      expect(row(main, 'Debt ceiling')).toBe('1.5 USDS');
+      expect(row(main, 'Supply cap')).toBe('0.25 USDS');
+    });
+  });
 
-      expect(main.explanation).toContain('500,000,000 USDS');
-      // cap carries no assumed scaling — the exact integer must appear
-      expect(main.explanation).toContain('500000000000000000000000000');
-      expect(main.parameters[3]!.value).toBe(500000000n * 10n ** 18n);
+  describe('file', () => {
+    it('should state a per-id bound in plain words, in bps', () => {
+      const { main } = decoder.decode(encode('file', [b32('STR'), b32('max'), 2000n]));
+      expect(main.title).toBe('The sender sets the maximum for STR in the stUSDS rate setter to 2,000 bps.');
+      expect(main.rows).toEqual([]);
+      expect(main.warnings).toBeUndefined();
     });
 
-    it('should preserve line as the exact raw integer in the parameter list', () => {
-      const { main } = decoder.decode(SET_CALLDATA);
+    it('should state bad as halt and resume', () => {
+      expect(decoder.decode(encode('file', [b32('bad'), 1n])).main.title).toBe('The sender halts the stUSDS rate setter.');
+      expect(decoder.decode(encode('file', [b32('bad'), 0n])).main.title).toBe('The sender resumes the stUSDS rate setter.');
+    });
 
-      expect(main.parameters[2]!.value).toBe(500000000n * 10n ** 45n);
+    it('should state tau in seconds', () => {
+      expect(decoder.decode(encode('file', [b32('tau'), 57_600n])).main.title).toBe(
+        'The sender sets the minimum time between stUSDS rate setter set calls to 57,600 seconds.'
+      );
+    });
+
+    it('should state maxLine in USDS from RAD, with the raw value in a row', () => {
+      const { main } = decoder.decode(encode('file', [b32('maxLine'), 1_000_000_000n * RAD]));
+      expect(main.title).toBe(
+        'The sender sets the maximum debt ceiling for stUSDS rate setter set calls to 1,000,000,000 USDS.'
+      );
+      expect(row(main, 'Value (RAD, 45 decimals)')).toBe((1_000_000_000n * RAD).toString());
+    });
+
+    it('should state maxCap in USDS from wad, with the raw value in a row', () => {
+      const { main } = decoder.decode(encode('file', [b32('maxCap'), 1_000_000_000n * WAD]));
+      expect(main.title).toBe(
+        'The sender sets the maximum supply cap for stUSDS rate setter set calls to 1,000,000,000 USDS.'
+      );
+      expect(row(main, 'Value (wad, 18 decimals)')).toBe((1_000_000_000n * WAD).toString());
+    });
+
+    it('should state an unknown parameter as a fact, with the raw value and no warning', () => {
+      const { main } = decoder.decode(encode('file', [b32('hop'), 7n]));
+      expect(main.title).toBe('The sender sets the parameter hop in the stUSDS rate setter.');
+      expect(main.rows).toEqual([
+        { label: 'Value', value: '7' },
+        { label: 'Parameter', value: 'hop is not a known stUSDS rate setter parameter.' },
+      ]);
+      expect(main.warnings).toBeUndefined();
+    });
+
+    it('should state a halt flag other than 0 or 1 as a fact', () => {
+      const { main } = decoder.decode(encode('file', [b32('bad'), 2n]));
+      expect(main.rows).toEqual([{ label: 'Value', value: '2. A halt flag is 0 or 1.' }]);
+    });
+
+    it('should state an unknown parameter that is not ASCII by its bytes32 row', () => {
+      const what = `0x${'ff'.repeat(32)}` as Hex;
+      const { main } = decoder.decode(encode('file', [what, 1n]));
+      expect(main.title).toBe('The sender sets the parameter in the Parameter row in the stUSDS rate setter.');
+      expect(main.rows).toEqual([
+        { label: 'Parameter', value: what },
+        { label: 'Value', value: '1' },
+        { label: 'Parameter name', value: 'The bytes32 is not ASCII text. It is not a known stUSDS rate setter parameter.' },
+      ]);
+    });
+  });
+
+  describe('rely, deny, kiss and diss', () => {
+    it('should state each change as a fact, with the address in a row and no warning', () => {
+      const cases: Array<[string, string]> = [
+        ['rely', 'The sender grants admin rights over the stUSDS rate setter to the address in the Address row.'],
+        ['deny', 'The sender removes admin rights over the stUSDS rate setter from the address in the Address row.'],
+        ['kiss', 'The sender allows the address in the Address row to call set on the stUSDS rate setter.'],
+        ['diss', 'The sender stops the address in the Address row from calling set on the stUSDS rate setter.'],
+      ];
+      for (const [name, title] of cases) {
+        const { main } = decoder.decode(encode(name, [USR]));
+        expect(main.title).toBe(title);
+        expect(main.rows).toEqual([{ label: 'Address', value: USR }]);
+        expect(main.warnings).toBeUndefined();
+        expect(main.riskLevel).toBe('low');
+      }
     });
   });
 
@@ -71,92 +178,22 @@ describe('StUsdsRateSetterDecoder', () => {
       const result = decoder.decode(data);
 
       expect(result.main.trailingCalldata).toBe('0xdeadbeef');
-      expect(isCallFullyDecoded({ data, custom: result, decoded: false })).toBe(false);
-      expect(decoder.decode(SET_CALLDATA).main.trailingCalldata).toBeUndefined();
-    });
-
-    it('should flag trailing calldata as extra bytes, not as a mismatch', () => {
-      const result = decoder.decode((SET_CALLDATA + 'deadbeef') as Hex);
-      const warnings = result.main.warnings!.join(' ');
-
-      expect(warnings).toContain('4 bytes');
-      expect(warnings).toContain('0xdeadbeef');
-      expect(result.main.riskLevel).toBe('medium');
+      expect(row(result.main, 'Extra calldata')).toBe('0xdeadbeef');
       expect(result.generalWarnings).toBeUndefined();
+      expect(result.main.riskLevel).toBe('medium');
+      expect(isCallFullyDecoded({ data, custom: result, decoded: false })).toBe(false);
     });
 
-    // Every function on this contract takes only static arguments, so there are
-    // no offsets to make non-canonical. Appending bytes is the only way calldata
-    // for these signatures can fail to round-trip, which means `trailing` is the
-    // only reachable non-exact verdict here. Mismatch is covered against the
-    // classifier directly in utils/reencode.test.ts, and end-to-end through a
-    // dynamic argument in spbeam.test.ts.
-    it('should still decode the parameters correctly alongside trailing bytes', () => {
-      const result = decoder.decode((SET_CALLDATA + 'deadbeef') as Hex);
+    it('should hard-fail a non-canonical address by the structured flag', () => {
+      // A non-zero byte above the 20-byte address: viem reads the low 20
+      // bytes, so the decoded call re-encodes to different bytes.
+      const clean = encode('rely', [USR]);
+      const dirty = (clean.slice(0, 10) + '01' + clean.slice(12)) as Hex;
+      const result = decoder.decode(dirty);
 
-      expect(result.main.name).toBe('set');
-      expect(result.main.parameters).toHaveLength(4);
-    });
-  });
-
-  describe('file (configuration)', () => {
-    it('should explain a recognised module-wide parameter', () => {
-      // file("maxLine", 1e45)
-      const data: Hex =
-        '0x29ae8114' +
-        '6d61784c696e6500000000000000000000000000000000000000000000000000' +
-        '000000000000000000000000002cd76fe086b93ce2f768a00b22a00000000000';
-
-      const { main } = decoder.decode(data);
-
-      expect(main.name).toBe('file');
-      expect(main.signature).toBe('file(bytes32,uint256)');
-      expect(String(main.parameters[0]!.value)).toContain('maxLine');
-      expect(main.explanation).toContain('Upper bound on the debt ceiling');
-      expect(main.riskLevel).toBe('high');
-    });
-
-    it('should decode the per-rate bounds overload', () => {
-      // file("STR", "max", 800)
-      const data: Hex =
-        '0x1a0b287e' +
-        '5354520000000000000000000000000000000000000000000000000000000000' +
-        '6d61780000000000000000000000000000000000000000000000000000000000' +
-        '0000000000000000000000000000000000000000000000000000000000000320';
-
-      const { main } = decoder.decode(data);
-
-      expect(main.signature).toBe('file(bytes32,bytes32,uint256)');
-      expect(String(main.parameters[0]!.value)).toContain('STR');
-      expect(String(main.parameters[1]!.value)).toContain('max');
-      // Full bytes32 retained alongside the label
-      expect(String(main.parameters[0]!.value)).toContain(
-        '0x5354520000000000000000000000000000000000000000000000000000000000'
-      );
-    });
-  });
-
-  describe('authorisation functions', () => {
-    it('should decode kiss(address) as granting rate-setting access', () => {
-      const data: Hex =
-        '0xf29c29c4000000000000000000000000d8da6bf26964af9d7eed9e03e53415d37aa96045';
-
-      const { main } = decoder.decode(data);
-
-      expect(main.name).toBe('kiss');
-      expect(main.riskLevel).toBe('high');
-      expect(main.explanation).toContain('set()');
-    });
-
-    it('should decode rely(address) as a high-risk admin grant', () => {
-      const data: Hex =
-        '0x65fae35e000000000000000000000000d8da6bf26964af9d7eed9e03e53415d37aa96045';
-
-      const { main } = decoder.decode(data);
-
-      expect(main.name).toBe('rely');
-      expect(main.riskLevel).toBe('high');
-      expect(main.explanation).toContain('ward');
+      expect(result.main.reencodeFailure).toBe('mismatch');
+      expect(result.main.riskLevel).toBe('high');
+      expect(result.generalWarnings).toHaveLength(1);
     });
   });
 });

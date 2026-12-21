@@ -161,26 +161,24 @@ export function comparePauDispatch(
 }
 
 /**
- * Human-readable sentence for one mismatch, with both values in full.
+ * The facts of one mismatch as labeled rows, every value in full.
  *
- * Used by the decoder and by the UI banner, so the wording is identical
- * wherever a signer meets it.
+ * The UI shows them under the heading "The Controller dispatch does not match
+ * the frozen table. Do not sign this transaction." A selector that is no
+ * longer wired has no on-chain facet or delegate selector.
  */
-export function describePauDispatchMismatch(mismatch: PauDispatchMismatch): string {
-  if (mismatch.kind === 'not-wired') {
-    return (
-      `Call selector ${mismatch.callSelector} is not wired on this Controller. The frozen ` +
-      `table maps it to ${mismatch.frozenSignature} on facet ${mismatch.frozenFacet} through ` +
-      `delegate selector ${mismatch.frozenDelegateSelector}. The Controller reverts this call ` +
-      `with CallSelectorNotWired.`
-    )
-  }
-  return (
-    `Call selector ${mismatch.callSelector} does not match the frozen table. Frozen: facet ` +
-    `${mismatch.frozenFacet}, delegate selector ${mismatch.frozenDelegateSelector}, function ` +
-    `${mismatch.frozenSignature}. On chain: facet ${mismatch.onChainFacet}, delegate selector ` +
-    `${mismatch.onChainDelegateSelector}.`
-  )
+export function pauDispatchMismatchRows(mismatch: PauDispatchMismatch): Array<{ label: string; value: string }> {
+  return [
+    { label: 'Call selector', value: mismatch.callSelector },
+    { label: 'Expected facet', value: mismatch.frozenFacet },
+    { label: 'Expected delegate selector', value: mismatch.frozenDelegateSelector },
+    { label: 'Expected function', value: mismatch.frozenSignature },
+    {
+      label: 'On-chain facet',
+      value: mismatch.onChainFacet ?? 'None. The Controller does not wire this selector.',
+    },
+    { label: 'On-chain delegate selector', value: mismatch.onChainDelegateSelector ?? 'None' },
+  ]
 }
 
 // --- The frozen-table caveat ------------------------------------------------

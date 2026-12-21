@@ -1,0 +1,22 @@
+{
+  "description": "A staged controller action on a controller address that is not a PAU Controller. The inner calldata is not decoded.",
+  "version": "1.3.0",
+  "transaction": {
+    "safe": "0xfeEDfaCeFeEdFaceFEedFACefEEDFaCEfEeDfAce",
+    "to": "0xb7E61Df6CAb0A51E9A5dab1A7DD3f942dDe5b929",
+    "value": "0",
+    "data": "0x7051c19c000000000000000000000000c0dec0dec0dec0dec0dec0dec0dec0dec0dec0de00000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000044140aad6a000000000000000000000000bafead7c60ea473758ed6c6021505e8bbd7e8e5d0000000000000000000000000000000000000000000000000dcef33a6f83800000000000000000000000000000000000000000000000000000000000",
+    "operation": 0,
+    "safeTxGas": "0",
+    "baseGas": "0",
+    "gasPrice": "0",
+    "gasToken": "0x0000000000000000000000000000000000000000",
+    "refundReceiver": "0x0000000000000000000000000000000000000000",
+    "nonce": "41",
+    "safeTxHash": "0x3ce95856cb5ab0adfb1618c2eb94be3a272c490cf1d06e4a00a56eb609d324ac",
+    "isExecuted": false,
+    "isSuccessful": null,
+    "confirmations": [],
+    "dataDecoded": null
+  }
+}

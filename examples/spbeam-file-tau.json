@@ -1,0 +1,22 @@
+{
+  "description": "Synthetic SPBEAM file, nonce 31: tau, the minimum time between set calls, to 3600 seconds.",
+  "version": "1.3.0",
+  "transaction": {
+    "safe": "0xfeEDfaCeFeEdFaceFEedFACefEEDFaCEfEeDfAce",
+    "to": "0x36B072ed8AFE665E3Aa6DaBa79Decbec63752b22",
+    "value": "0",
+    "data": "0x29ae811474617500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e10",
+    "operation": 0,
+    "safeTxGas": "0",
+    "baseGas": "0",
+    "gasPrice": "0",
+    "gasToken": "0x0000000000000000000000000000000000000000",
+    "refundReceiver": "0x0000000000000000000000000000000000000000",
+    "nonce": "31",
+    "isExecuted": false,
+    "isSuccessful": null,
+    "confirmations": [],
+    "dataDecoded": null,
+    "safeTxHash": "0x90bf93aa520dda19b36a91a708d7b3bde31675baecb8b66eefda888ead6105e0"
+  }
+}

@@ -134,7 +134,7 @@ export function printTransactionData(
  */
 export function printDecodedData(
   tx: SafeApiMultisigTransaction,
-  verification?: { verified: boolean; status?: DecodeVerificationStatus; error?: string } | null,
+  verification?: { verified: boolean; status?: DecodeVerificationStatus; error?: string; trailingData?: string } | null,
   options: {
     /** A custom decoder decoded this call, including anything it forwards. */
     customDecoded?: boolean;
@@ -214,6 +214,10 @@ export function printDecodedData(
   if (verification?.status === 'unverifiable') {
     console.log(chalk.dim(`  Could not run the re-encode check: ${verification.error}`));
     console.log(chalk.dim('  This is not evidence of a mismatch.'));
+  } else if (verification?.status === 'trailing-data' && verification.error) {
+    // The warning states the byte count. The bytes go on their own labeled line.
+    console.log(chalk.yellow(`  ${verification.error}`));
+    if (verification.trailingData) console.log(`  ${chalk.dim('Extra calldata:')} ${chalk.cyan(verification.trailingData)}`);
   } else if (!verification?.verified && verification?.error) {
     console.log(chalk.red(`  ⚠️  Warning: ${verification.error}`));
   }
@@ -241,7 +245,7 @@ export function printNestedTransactionData(
   data: string,
   apiDecoded?: SafeApiDataDecoded | null,
   customDecoded?: DecodedTransactionData | null,
-  verification?: { verified: boolean; status?: DecodeVerificationStatus; error?: string } | null
+  verification?: { verified: boolean; status?: DecodeVerificationStatus; error?: string; trailingData?: string } | null
 ): void {
   console.log(chalk.bold.cyan(`\n[Transaction ${index + 1}/${total}]`));
   console.log(chalk.dim('─'.repeat(50)));
@@ -289,6 +293,10 @@ export function printNestedTransactionData(
     // Distinguish a proven mismatch from a check that could not run
     if (verification?.status === 'unverifiable') {
       console.log(chalk.dim(`    Could not run the re-encode check: ${verification.error}`));
+    } else if (verification?.status === 'trailing-data' && verification.error) {
+      // The warning states the byte count. The bytes go on their own labeled line.
+      console.log(chalk.yellow(`    ${verification.error}`));
+      if (verification.trailingData) console.log(`    ${chalk.dim('Extra calldata:')} ${chalk.cyan(verification.trailingData)}`);
     } else if (!verification?.verified && verification?.error) {
       console.log(chalk.red(`    ⚠️  Warning: ${verification.error}`));
     }
@@ -371,6 +379,17 @@ function printDecodedFunction(func: DecodedFunction, index: number, findingInsid
   // Every line of the explanation carries the prefix, so a multi-line
   // explanation stays with its call.
   for (const line of func.explanation.split('\n')) console.log(`${prefix}${chalk.italic(line)}`);
+
+  // Labeled rows, such as the extra calldata bytes, in full. The detail rows
+  // print with --details.
+  for (const row of func.rows ?? []) {
+    console.log(`${prefix}${chalk.dim(`${row.label}:`)} ${chalk.cyan(row.value)}${addressLabel(row.value)}`);
+  }
+  if (showDetails) {
+    for (const row of func.detailRows ?? []) {
+      console.log(`${prefix}${chalk.dim(`${row.label}:`)} ${row.value}${addressLabel(row.value)}`);
+    }
+  }
 
   // Print parameters
   if (func.parameters.length > 0) {
@@ -641,8 +660,16 @@ export function printHashVerification({
     if (expected.isValid) {
       console.log(chalk.bold.green(`  ✓ HASH VERIFIED: Matches ${target}.`));
     } else {
-      console.log(chalk.bold.red(`  ✗ HASH MISMATCH: Does not match ${target}.`));
-      console.log(chalk.red(`  ${expected.source === 'api' ? 'safeTxHash from the Safe API' : 'safeTxHash in the file'}: ${expected.hash}`));
+      // The Safe API case can be a sign of tampering. The file case states
+      // only that the file's hash does not match.
+      if (expected.source === 'api') {
+        console.log(chalk.bold.red('  ✗ The Safe API reports a different safeTxHash for this transaction.'));
+        console.log(chalk.red(`  safeTxHash from the Safe API: ${expected.hash}`));
+        console.log(chalk.red('  This can be a sign of tampering.'));
+      } else {
+        console.log(chalk.bold.red('  ✗ The safeTxHash in the file does not match this transaction.'));
+        console.log(chalk.red(`  safeTxHash in the file: ${expected.hash}`));
+      }
       console.log(chalk.red('  Do not sign this transaction.'));
     }
   }
@@ -725,6 +752,8 @@ export function printSecurityWarnings(
      * states do not count.
      */
     warnings?: number;
+    /** The computed safeTxHash does not match the Safe API's, or the file's. */
+    hashMismatch?: 'api' | 'file';
   } = {}
 ): void {
   // Overall risk header. The checks behind it read the transaction's structure
@@ -821,9 +850,27 @@ export function printSecurityWarnings(
  * The final line for decoded calls. Returns false when there
  * is nothing to report, which is the only case the all-clear may print.
  */
-function printVerdict(options: { undecoded?: boolean; high?: number; warnings?: number }): boolean {
+function printVerdict(options: {
+  undecoded?: boolean;
+  high?: number;
+  warnings?: number;
+  hashMismatch?: 'api' | 'file';
+}): boolean {
   const high = options.high ?? 0;
   const warnings = options.warnings ?? 0;
+  // A safeTxHash that does not match comes first: it concerns every byte of
+  // the transaction, decoded or not.
+  if (options.hashMismatch) {
+    const target = options.hashMismatch === 'api' ? 'the Safe API' : 'the file';
+    console.log(
+      chalk.bold.red(
+        `\n✗ High risk: The safeTxHash does not match ${target}. Do not sign this transaction.` +
+          (high > 0 ? ` Resolve the ${high} other problem${high === 1 ? '' : 's'} above.` : '') +
+          (warnings > 0 ? ` Review the ${warnings} warning${warnings === 1 ? '' : 's'} above.` : '')
+      )
+    );
+    return true;
+  }
   if (high > 0) {
     console.log(
       chalk.bold.red(

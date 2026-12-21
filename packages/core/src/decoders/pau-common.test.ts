@@ -17,7 +17,7 @@ import {
   describeCctpTransfer,
   describeMaxExchangeRate,
   describeMaxSlippage,
-  describePauDispatchMismatch,
+  pauDispatchMismatchRows,
   describePsmUsdsSpent,
   findPauControllerTable,
   isPauFrozenTableCaveat,
@@ -490,23 +490,34 @@ describe('comparePauDispatch', () => {
     })!;
     expect(mismatch.kind).toBe('not-wired');
     expect(mismatch.onChainFacet).toBeNull();
-    expect(describePauDispatchMismatch(mismatch)).toMatch(
-      /^Call selector 0x140aad6a is not wired on this Controller\. /
-    );
+    expect(pauDispatchMismatchRows(mismatch)).toEqual([
+      { label: 'Call selector', value: '0x140aad6a' },
+      { label: 'Expected facet', value: UNISWAP_V3_FACET },
+      { label: 'Expected delegate selector', value: '0x73d76dbe' },
+      { label: 'Expected function', value: mismatch.frozenSignature },
+      { label: 'On-chain facet', value: 'None. The Controller does not wire this selector.' },
+      { label: 'On-chain delegate selector', value: 'None' },
+    ]);
   });
 
-  it('describes a mismatch with both values in full', () => {
+  it('puts each fact of a mismatch in its own row, every value in full', () => {
     const mismatch = comparePauDispatch(wire, {
       facet: '0x1111111111111111111111111111111111111111',
       delegateSelector: '0xdeadbeef',
     })!;
-    const text = describePauDispatchMismatch(mismatch);
-    expect(text).toContain('0x140aad6a');
-    expect(text).toContain(UNISWAP_V3_FACET);
-    expect(text).toContain('0x1111111111111111111111111111111111111111');
-    expect(text).toContain('0x73d76dbe');
-    expect(text).toContain('0xdeadbeef');
-    expect(text).not.toContain('…');
+    const rows = pauDispatchMismatchRows(mismatch);
+    expect(rows.map(row => row.label)).toEqual([
+      'Call selector',
+      'Expected facet',
+      'Expected delegate selector',
+      'Expected function',
+      'On-chain facet',
+      'On-chain delegate selector',
+    ]);
+    expect(rows[1]!.value).toBe(UNISWAP_V3_FACET);
+    expect(rows[4]!.value).toBe('0x1111111111111111111111111111111111111111');
+    expect(rows[5]!.value).toBe('0xdeadbeef');
+    expect(rows.map(row => row.value).join(' ')).not.toContain('…');
   });
 });
 

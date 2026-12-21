@@ -384,6 +384,11 @@ export function createVerifyCommand(): Command {
                 if (multiSendVerification.error) {
                   console.log(chalk.red(`  ${multiSendVerification.error}`));
                 }
+                // Extra bytes: the warning states the count, the bytes go on
+                // their own labeled line, in full.
+                if (multiSendVerification.trailingData) {
+                  console.log(`  ${chalk.dim('Extra calldata:')} ${chalk.cyan(multiSendVerification.trailingData)}`);
+                }
               }
             }
 
@@ -472,11 +477,28 @@ export function createVerifyCommand(): Command {
           nonce: String(tx.nonce),
         };
 
+        // The verdict prints before the hash section, and it covers the hash
+        // too: a safeTxHash that does not match is a high finding, as in the
+        // web UI summary. The hash section below computes and prints the same
+        // values. A Safe version the calculator does not support leaves the
+        // verdict to the decoding, and the hash section reports the error.
+        let hashMismatch: 'api' | 'file' | undefined;
+        try {
+          const verdictSafe = options.file ? tx.safe : options.address!;
+          const computed = calculateSafeTxHash(client.getChainId(), verdictSafe as Address, txData, version);
+          if (tx.safeTxHash && !verifySafeTxHash(computed.safeTxHash, tx.safeTxHash as Hex)) {
+            hashMismatch = options.file ? 'file' : 'api';
+          }
+        } catch {
+          hashMismatch = undefined;
+        }
+
         const securityAnalysis = analyzeSecurity(txData);
         printSecurityWarnings(securityAnalysis, {
           undecoded,
           high: treeHigh,
           warnings: treeWarnings,
+          hashMismatch,
         });
 
         // Calculate Safe transaction hash

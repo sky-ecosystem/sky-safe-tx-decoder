@@ -26,8 +26,8 @@
  * signer rather than guessing.
  *
  * This mirrors the reasoning already applied to `mismatch` vs `unverifiable` in
- * `verify-decoded.ts`: a red "DO NOT SIGN" banner on calls that are fine trains
- * signers to ignore the banner that matters.
+ * `verify-decoded.ts`: a red "do not sign" warning on calls that are fine
+ * trains signers to ignore the warning that matters.
  */
 
 import type { Hex } from 'viem'
@@ -82,16 +82,16 @@ export function classifyReencode(raw: Hex, reencoded: Hex): ReencodeVerdict {
 /**
  * Warning text for a `trailing` verdict.
  *
- * Shared so every surface words this identically. States what is known, what is
- * not, and what decides it. Never says "DO NOT SIGN" — that phrase is reserved
- * for a real parameter mismatch, and spending it here is what makes signers
- * stop reading it.
+ * Shared so every surface words this identically. It states the byte count
+ * and the signer's action. The bytes themselves go in a labeled row, never in
+ * the sentence. It never says "do not sign": that is reserved for a real
+ * parameter mismatch, and spending it here is what makes signers stop reading
+ * it.
  */
-export function trailingDataWarning(verdict: { extraBytes: number; trailing: Hex }): string {
+export function trailingDataWarning(verdict: { extraBytes: number }): string {
   const plural = verdict.extraBytes === 1 ? 'byte' : 'bytes'
   return (
-    `⚠️ Extra calldata: ${verdict.extraBytes} ${plural} after the decoded parameters, ` +
-    `${verdict.trailing}. The parameters are verified; these bytes are not part of them, and ` +
-    `they are included in the hash you sign. Confirm they are expected for this contract.`
+    `⚠️ The calldata has ${verdict.extraBytes} ${plural} after the decoded parameters. ` +
+    `The signed hash includes them. Confirm the contract expects them.`
   )
 }

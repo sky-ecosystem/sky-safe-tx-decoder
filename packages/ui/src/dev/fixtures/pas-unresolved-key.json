@@ -13,7 +13,7 @@
     "gasToken": "0x0000000000000000000000000000000000000000",
     "refundReceiver": "0x0000000000000000000000000000000000000000",
     "nonce": "6",
-    "safeTxHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "safeTxHash": "0x34076c9cd09e711cfc653d45b472e839ce794f8f617b057dbb1b59b8cfecfebc",
     "isExecuted": false,
     "isSuccessful": null,
     "confirmations": [],

@@ -39,6 +39,7 @@ import {
 } from './pau-common.js'
 import { PAU_DISPATCH_TABLES } from './pau-dispatch-table.js'
 import { PAU_ADMINISTERED_AGENTS, PAU_BATCH_CALL_SELECTOR, PAU_CALL_SELECTOR } from './pau-agent.js'
+import { PAS_CALL_CONTROLLER_ACTION_SELECTOR, PAS_CONFIGURATOR_ABI, PAS_CONFIGURATOR_ADDRESS } from './pas-configurator.js'
 import {
   MULTISEND_SELECTOR,
   SAFE_EXEC_TRANSACTION_SELECTOR,
@@ -226,9 +227,50 @@ export function pauEmbeddedKey(parentKey: string, index: number): string {
 }
 
 /**
+ * The Controller call inside a PAS Configurator `callControllerAction`, read
+ * from calldata alone. Pure. Index 0: the decoded controller action carries
+ * the inner call as its only child.
+ *
+ * Returns null when `data` is not a `callControllerAction` call or does not
+ * decode. The caller checks the target: only a call to the Configurator
+ * carries a controller action.
+ */
+export function pauControllerActionCall(data: Hex): PauEmbeddedCall | null {
+  if (data.slice(0, 10).toLowerCase() !== PAS_CALL_CONTROLLER_ACTION_SELECTOR) return null
+  try {
+    const decoded = decodeFunctionData({ abi: PAS_CONFIGURATOR_ABI, data })
+    if (decoded.functionName !== 'callControllerAction') return null
+    const [controller, inner] = decoded.args as readonly [Address, Hex]
+    return { index: 0, to: controller, data: inner }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The live check target of a PAS controller action whose controller is a PAU
+ * Controller in the frozen tables: that Controller and the inner call
+ * selector. Empty for any other call. Pure.
+ */
+export function pauControllerActionTargets(
+  to: string,
+  data: Hex,
+  tables: readonly PauControllerTable[] = PAU_DISPATCH_TABLES
+): PauVerificationTarget[] {
+  if (to.trim().toLowerCase() !== PAS_CONFIGURATOR_ADDRESS.toLowerCase()) return []
+  const call = pauControllerActionCall(data)
+  if (!call || call.data.length < 10) return []
+  const table = findPauControllerTable(tables, call.to)
+  if (!table) return []
+  return [{ controller: table.controller, callSelectors: [call.data.slice(0, 10).toLowerCase() as Hex] }]
+}
+
+/**
  * The targets of the live check for one call of a transaction, by key: the
- * call itself under `key`, and each PAU call in an embedded Safe transaction
- * under {@link pauEmbeddedKey}. Pure.
+ * call itself under `key`; each PAU call in an embedded Safe transaction under
+ * {@link pauEmbeddedKey}; and the inner Controller call of a PAS controller
+ * action under `pauEmbeddedKey(key, 0)`, the key of the child that decodes
+ * it. Pure.
  */
 export function pauKeyedVerificationTargets(
   key: string,
@@ -242,6 +284,9 @@ export function pauKeyedVerificationTargets(
     for (const target of pauVerificationTargets(call.to, call.data, tables)) {
       out.push({ key: embeddedKey, target })
     }
+  }
+  for (const target of pauControllerActionTargets(to, data, tables)) {
+    out.push({ key: pauEmbeddedKey(key, 0), target })
   }
   return out
 }

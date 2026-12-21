@@ -17,11 +17,12 @@ import {
   analyzeSecurity,
   pauKeyedVerificationTargets,
   pauEmbeddedCalls,
+  pauControllerActionCall,
   pauEmbeddedKey,
   mergePauVerificationTargets,
   pauVerificationFor,
   verifyPauDispatches,
-  describePauDispatchMismatch,
+  pauDispatchMismatchRows,
   isPauFrozenTableCaveat,
   pauFrozenTableCaveat,
   findPauControllerTable,
@@ -38,15 +39,18 @@ import {
   treeFindings,
   flattenTree,
   hasOwnFinding,
+  ownWarnings as nodeOwnWarnings,
   callLocation,
   getAddressTags,
+  REENCODE_MISMATCH_WARNING,
+  trailingDataWarning,
 } from '@shield3/sky-safe-core';
 import { AddressHighlighter } from '../components/AddressHighlighter';
 import { Address } from '../components/Address';
 import { ParamValue } from '../components/ParamValue';
 import { WeiValue } from '../components/WeiValue';
 import { HashCaseProvider, HashField } from '../components/HashHex';
-import { HardwareWalletHashes } from '../components/HardwareWalletHashes';
+import { HardwareWalletHashes, SAFE_TX_HASH_MISMATCH, safeTxHashMismatch } from '../components/HardwareWalletHashes';
 import { useAddressBook } from '../address-book/AddressBookContext';
 import { useAddressTagsVersion } from '../address-book/useAddressTagsVersion';
 import { useSettings } from '../settings/SettingsContext';
@@ -172,8 +176,10 @@ function SignerAddress({ address }: { address: string }) {
 }
 
 /**
- * The PAU calls of an embedded Safe transaction that the live check covers,
- * by their index among the children of the decoded execTransaction node.
+ * The child calls that the live PAU check covers, by their index among the
+ * children of the decoded node: the PAU calls of an embedded Safe transaction,
+ * under the decoded execTransaction node, and the inner Controller call of a
+ * PAS controller action, child 0 of the decoded callControllerAction node.
  * Each value is the check key of the call.
  *
  * `data` is the calldata of the call that `decoded` decodes. Only a plain
@@ -189,7 +195,8 @@ function embeddedPauKeys(
   const out: Record<number, string> = {};
   const children = decoded.nested;
   if (!data || data === '0x' || !children || decoded.main.title === undefined) return out;
-  for (const call of pauEmbeddedCalls(data as `0x${string}`)) {
+  const action = pauControllerActionCall(data as `0x${string}`);
+  for (const call of [...pauEmbeddedCalls(data as `0x${string}`), ...(action ? [action] : [])]) {
     const child = children[call.index];
     if (!child?.target || !child.rawCalldata) continue;
     if (child.target.toLowerCase() !== call.to.toLowerCase()) continue;
@@ -306,6 +313,11 @@ function NestedCallCard({
       {!plain && call.explanation && (
         <div className="text-sm text-gray-600 mb-2 whitespace-pre-wrap break-words">
           <AddressHighlighter text={call.explanation} />
+        </div>
+      )}
+      {!plain && (
+        <div className="mb-2">
+          <UntitledCallRows call={call} />
         </div>
       )}
       {!plain && call.parameters.length > 0 && (
@@ -514,8 +526,8 @@ function PauDispatchBanner({ results, pending }: { results: PauVerification[]; p
  * The refusal. Rendered instead of a decoding, never beside one.
  *
  * A frozen entry that disagrees with the chain would still produce a clean,
- * round-tripping decoding under the wrong function name, so presenting the
- * arguments at all would be presenting a claim this build cannot stand behind.
+ * round-tripping decoding under the wrong function name, so the arguments are
+ * not shown at all. Each mismatched selector's facts are labeled rows.
  */
 function PauDispatchMismatchBlock({ results, calldata }: { results: PauVerification[]; calldata: string }) {
   return (
@@ -524,28 +536,98 @@ function PauDispatchMismatchBlock({ results, calldata }: { results: PauVerificat
         The Controller dispatch does not match the frozen table. Do not sign this transaction.
       </p>
       <p className="mt-2 text-sm text-red-900">
-        The tool reads each PAU call selector from a table frozen at a recorded block. The
-        Controller reports a different dispatch for this call. The function and the arguments that
-        the table gives are not what executes. The tool withholds the decoding.
+        The function and the arguments in the frozen table are not what the Controller executes.
       </p>
       {results.map((result, i) => (
-        <div key={i} className="mt-2 space-y-1">
-          {result.frozenAtBlock !== undefined && (
-            <p className="text-xs text-red-900">
-              Controller {result.controller}, table frozen at block {result.frozenAtBlock} (
-              {result.frozenAtDate}).
-            </p>
-          )}
+        <div key={i} className="mt-2">
+          <table className="text-xs text-red-900">
+            <tbody>
+              <LabeledRow label="Controller">
+                <Address address={result.controller} />
+              </LabeledRow>
+              {result.frozenAtBlock !== undefined && (
+                <LabeledRow label="Table frozen at block">
+                  {result.frozenAtBlock} ({result.frozenAtDate})
+                </LabeledRow>
+              )}
+            </tbody>
+          </table>
           {result.mismatches.map((mismatch, j) => (
-            <p key={j} className="text-xs text-red-900 break-all font-mono">
-              {describePauDispatchMismatch(mismatch)}
-            </p>
+            <table key={j} className="mt-2 text-xs text-red-900">
+              <tbody>
+                {pauDispatchMismatchRows(mismatch).map((row) => (
+                  <LabeledRow key={row.label} label={row.label}>
+                    {/^0x[0-9a-fA-F]{40}$/.test(row.value) ? (
+                      <Address address={row.value} />
+                    ) : (
+                      <span className="font-mono">{row.value}</span>
+                    )}
+                  </LabeledRow>
+                ))}
+              </tbody>
+            </table>
           ))}
         </div>
       ))}
-      <p className="mt-2 text-xs font-semibold text-red-900">Raw calldata:</p>
-      <p className="text-xs text-red-900 break-all font-mono">{calldata}</p>
+      <table className="mt-2 text-xs text-red-900">
+        <tbody>
+          <LabeledRow label="Raw calldata">
+            <span className="font-mono">{calldata}</span>
+          </LabeledRow>
+        </tbody>
+      </table>
     </div>
+  );
+}
+
+/**
+ * The labeled rows of a call without a plain title, and its detail rows under
+ * a disclosure. A decoder puts values such as the extra calldata bytes in
+ * rows, so a call shows them whatever its layout. Every value is in full.
+ */
+function UntitledCallRows({ call }: { call: DecodedFunction }) {
+  const rows = call.rows ?? [];
+  const detailRows = call.detailRows ?? [];
+  if (rows.length === 0 && detailRows.length === 0) return null;
+  const value = (text: string) =>
+    /^0x[0-9a-fA-F]{40}$/.test(text) ? <Address address={text} /> : <AddressHighlighter text={text} />;
+  return (
+    <div className="text-sm">
+      {rows.length > 0 && (
+        <table>
+          <tbody>
+            {rows.map((row, i) => (
+              <tr key={i} className="align-top">
+                <td className="pr-3 py-0.5 text-gray-600 whitespace-nowrap">{row.label}</td>
+                <td className="py-0.5 break-all">{value(row.value)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {detailRows.length > 0 && (
+        <details className="mt-2 text-xs">
+          <summary className="cursor-pointer text-gray-600 hover:underline">Details</summary>
+          <div className="mt-2 space-y-1">
+            {detailRows.map((row, i) => (
+              <p key={i} className="break-all">
+                <span className="text-gray-600">{row.label}:</span> {value(row.value)}
+              </p>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+/** One labeled value in a table: the label, then the value in full, wrapped. */
+function LabeledRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <tr className="align-top">
+      <td className="pr-3 py-0.5 whitespace-nowrap font-semibold">{label}</td>
+      <td className="py-0.5 break-all">{children}</td>
+    </tr>
   );
 }
 
@@ -607,24 +689,28 @@ function ForwardedCallNotice({
 
 /**
  * Render a decoding obtained from a Sourcify ABI. Only the provenance banner is
- * Sourcify-specific — the source of a decoding matters to a signer, so it is
+ * Sourcify-specific: the source of a decoding matters to a signer, so it is
  * shown explicitly and distinctly from a Safe API decoding. The parameter rows
  * reuse DecodedParamList. A result that did not re-encode to the raw calldata
- * is shown as a hard DO-NOT-SIGN warning, never as a decoding.
+ * is shown as the shared mismatch warning with both byte sequences, never as a
+ * decoding.
  */
 function SourcifyDecodedView({
   result,
   chainId,
   network,
   to,
+  data,
 }: {
   result: SourcifyDecodeResult;
-  /** Chain id — for the Sourcify link, which is per-chain. */
+  /** Chain id, for the Sourcify link, which is per-chain. */
   chainId: number;
-  /** Network name — for the token-decimals lookup, which is per-network. */
+  /** Network name, for the token-decimals lookup, which is per-network. */
   network: string;
   /** The call target. The ABI came from here unless a proxy was followed. */
   to: string;
+  /** The raw calldata of the call, shown in full beside the re-encoding on a mismatch. */
+  data: string;
 }) {
   // Link to the contract whose ABI produced this decoding — the implementation
   // when a proxy was followed, otherwise the call target. Linking the proxy
@@ -633,12 +719,20 @@ function SourcifyDecodedView({
   if (result.status === 'mismatch') {
     return (
       <div className="bg-red-50 border-2 border-red-400 rounded p-3">
-        <p className="font-semibold text-red-900 mb-1">⚠️ Sourcify decoding did not match the raw calldata</p>
-        <p className="text-xs text-red-900 break-all">
-          Decoding <span className="font-mono">{result.signature}</span> with the ABI from Sourcify re-encoded to
-          different bytes than this call contains. The parameters cannot be trusted. DO NOT SIGN. Re-encoded:{' '}
-          {result.reencoded}
-        </p>
+        <p className="font-semibold text-red-900 mb-2">{REENCODE_MISMATCH_WARNING}</p>
+        <table className="text-xs text-red-900">
+          <tbody>
+            <LabeledRow label="Function (Sourcify ABI)">
+              <span className="font-mono">{result.signature}</span>
+            </LabeledRow>
+            <LabeledRow label="Standard encoding">
+              <span className="font-mono">{result.reencoded}</span>
+            </LabeledRow>
+            <LabeledRow label="Raw calldata">
+              <span className="font-mono">{data}</span>
+            </LabeledRow>
+          </tbody>
+        </table>
       </div>
     );
   }
@@ -687,37 +781,35 @@ function SourcifyDecodedView({
         )}
       </div>
       {/* Trailing calldata. The parameters below re-encode to the start of this
-          call exactly, so they are shown normally — this is a warning about
+          call exactly, so they are shown normally. This is a warning about
           bytes they do not cover, not a reason to distrust them. Amber, not
-          red: spending the red DO-NOT-SIGN banner on a call whose parameters
-          are correct is what teaches signers to ignore it. */}
+          red: spending the red "do not sign" warning on a call whose
+          parameters are correct is what teaches signers to ignore it. */}
       {result.status === 'trailing-data' && (
         <div className="bg-amber-50 border-2 border-amber-400 rounded p-3">
           <p className="font-semibold text-amber-900">
-            ⚠️ Extra calldata: {result.trailingBytes}{' '}
-            {result.trailingBytes === 1 ? 'byte' : 'bytes'}
+            {trailingDataWarning({ extraBytes: result.trailingBytes ?? 0 })}
           </p>
-          <p className="font-mono text-xs text-amber-900 break-all mt-1">{result.trailingData}</p>
-          <p className="text-xs text-amber-900 mt-2">
-            Parameters below are verified. These bytes are not part of them, and they are included
-            in the hash you sign.
-          </p>
-          <p className="text-xs font-semibold text-amber-900 mt-2">
-            Confirm they are expected for this contract.
-          </p>
+          <table className="mt-1 text-xs text-amber-900">
+            <tbody>
+              <LabeledRow label="Extra calldata">
+                <span className="font-mono">{result.trailingData}</span>
+              </LabeledRow>
+            </tbody>
+          </table>
           {/* The mechanism is context, not an instruction. A signer mid-review
-              needs the bytes and the action; the explanation is here for the
+              needs the bytes and the action. The explanation is here for the
               one time they want it. */}
           <details className="mt-2">
             <summary className="text-xs text-amber-900 cursor-pointer hover:underline">
               Why this happens
             </summary>
             <p className="text-xs text-amber-900 mt-1">
-              Appending bytes to calldata is always permitted — an ABI decoder checks that calldata
-              is long enough for its parameters, not that it is exactly that length. SDKs use this
-              for attribution tags. Most contracts ignore the extra bytes, but one that hashes its
-              own calldata, forwards <span className="font-mono">msg.data</span>, or reads the tail
-              deliberately (ERC-2771) does not.
+              An ABI decoder checks that calldata is long enough for its parameters. It does not
+              check that the calldata has exactly that length, so extra bytes are always allowed.
+              SDKs use them for attribution tags. Most contracts ignore them. A contract that
+              hashes its own calldata, forwards <span className="font-mono">msg.data</span>, or
+              reads the tail on purpose (ERC-2771) uses them.
             </p>
           </details>
         </div>
@@ -749,9 +841,15 @@ function collectReviewWarnings(
   // are not shown, so the summary does not quote them. The mismatch itself is
   // one high entry.
   const withheld = (where: string) =>
-    high.push(`${where}: The Controller dispatch does not match the frozen table. The tool withholds the decoding.`);
-  const line = (node: DecodedFunction, batch: string) =>
-    `${node.location || batch ? callLocation(node, batch || undefined) : 'Safe transaction'}: ${node.title ?? node.name}`;
+    high.push(`${where}: The Controller dispatch does not match the frozen table. Do not sign this transaction.`);
+  // One entry per finding: the location, then the warning text without its
+  // marker. A node with a finding but no warning text, such as bytes after its
+  // arguments alone, falls back to its title.
+  const lines = (node: DecodedFunction, batch: string): string[] => {
+    const where = node.location || batch ? callLocation(node, batch || undefined) : 'Safe transaction';
+    const texts = nodeOwnWarnings(node).map((warning) => warning.replace(/^⚠️\s*/u, ''));
+    return (texts.length > 0 ? texts : [node.title ?? node.name]).map((text) => `${where}: ${text}`);
+  };
   const visit = (
     decoded: { main: DecodedFunction; nested?: DecodedFunction[] } | null | undefined,
     prefix: string,
@@ -772,8 +870,8 @@ function collectReviewWarnings(
       return !refused.has(i);
     });
     const findings = treeFindings({ main: decoded.main, nested });
-    high.push(...findings.high.map((node) => line(node, prefix)));
-    medium.push(...findings.medium.map((node) => line(node, prefix)));
+    high.push(...findings.high.flatMap((node) => lines(node, prefix)));
+    medium.push(...findings.medium.flatMap((node) => lines(node, prefix)));
   };
   if (analyzed.customDecoded && pauRefused('top')) withheld('Safe transaction');
   else visit(analyzed.customDecoded, '', 'top', analyzed.transaction.data);
@@ -1102,7 +1200,17 @@ function TransactionReviewBody({
     pauResults(key).some((result) => result.status === 'mismatch');
   // The live check covers this call: it is running or has an answer.
   const pauChecked = (key: string) => pauScoped && key in pauChecks.pending;
-  const reviewWarnings = collectReviewWarnings(analyzed, pauRefused, pauChecked);
+  const decodingWarnings = collectReviewWarnings(analyzed, pauRefused, pauChecked);
+  // A safeTxHash that differs from the Safe API's is a high finding of its
+  // own. It leads the summary, so a clean decoding with a wrong hash still
+  // shows the red summary at the top. The block in the hash section stays.
+  const reviewWarnings = {
+    high: [
+      ...(hashes && safeTxHashMismatch(hashes, hashCheck) ? [SAFE_TX_HASH_MISMATCH] : []),
+      ...decodingWarnings.high,
+    ],
+    medium: decodingWarnings.medium,
+  };
   // The live check state of the PAU calls in an embedded Safe transaction
   // under the call with this key.
   const embeddedPau = (
@@ -1334,6 +1442,7 @@ function TransactionReviewBody({
                 chainId={chainId}
                 network={network}
                 to={transaction.to}
+                data={transaction.data ?? '0x'}
               />
             </div>
           )}
@@ -1448,6 +1557,9 @@ function TransactionReviewBody({
                         <AddressHighlighter text={customDecoded.main.explanation} />
                       </div>
                     )}
+                    <div className="mt-3">
+                      <UntitledCallRows call={customDecoded.main} />
+                    </div>
                   </div>
 
                   {/* Decoder self-check failures (e.g. the decoded parameters
@@ -1629,6 +1741,9 @@ function TransactionReviewBody({
                                 <AddressHighlighter text={item.decoded.main.explanation} />
                               </div>
                             )}
+                            <div className="mt-2">
+                              <UntitledCallRows call={item.decoded.main} />
+                            </div>
                           </div>
                           {item.decoded.main.parameters.length > 0 && (
                             <div className="space-y-2">
@@ -1745,6 +1860,7 @@ function TransactionReviewBody({
                               chainId={chainId}
                               network={network}
                               to={item.tx.to}
+                              data={item.tx.data ?? '0x'}
                             />
                           ) : item.tx.data && item.tx.data !== '0x' ? (
                             isNestedSourcifyPending(idx) ? (
