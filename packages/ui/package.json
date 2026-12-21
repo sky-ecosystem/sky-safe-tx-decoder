@@ -6,15 +6,13 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "build:offline": "tsc && vite build --mode offline",
-    "preview": "vite preview",
-    "lint": "eslint src"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@shield3/sky-safe-core": "workspace:*",
     "react": "18.3.0",
     "react-dom": "18.3.0",
-    "react-router-dom": "7.18.3",
-    "zustand": "5.0.0"
+    "react-router-dom": "7.18.5"
   },
   "devDependencies": {
     "@types/node": "20.19.41",
@@ -22,11 +20,10 @@
     "@types/react-dom": "18.0.0",
     "@vitejs/plugin-react": "5.2.0",
     "autoprefixer": "10.5.0",
-    "eslint": "8.57.1",
     "postcss": "8.5.23",
     "tailwindcss": "3.4.19",
     "typescript": "5.9.3",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vite-plugin-singlefile": "^2.3.3"
   }
 }
