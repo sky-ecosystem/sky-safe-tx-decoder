@@ -110,35 +110,23 @@ describe('classifyReencode — trailing cannot mask a bad parameter', () => {
 });
 
 describe('trailingDataWarning', () => {
-  it('should state the byte count and show the bytes in full', () => {
-    const text = trailingDataWarning({ extraBytes: 8, trailing: '0x6a85e1e325afea44' });
+  it('should state the byte count and the signer action, with the bytes left to a row', () => {
+    const text = trailingDataWarning({ extraBytes: 8 });
 
-    expect(text).toContain('8 bytes');
-    expect(text).toContain('0x6a85e1e325afea44');
+    expect(text).toBe(
+      '⚠️ The calldata has 8 bytes after the decoded parameters. The signed hash includes them. ' +
+        'Confirm the contract expects them.'
+    );
+    expect(text).not.toMatch(/0x[0-9a-f]/i);
   });
 
-  it('should stay short enough for a signer to actually read', () => {
-    // The mechanism (ABI decoding, ERC-2771) is context, not an instruction.
-    // It belongs behind a disclosure in the UI, not in the warning line.
-    const text = trailingDataWarning({ extraBytes: 8, trailing: '0x6a85e1e325afea44' });
-
-    expect(text.length).toBeLessThan(260);
-    expect(text).not.toContain('ERC-2771');
-  });
-
-  it('should never say DO NOT SIGN', () => {
+  it('should never say do not sign', () => {
     // Reserved for a real parameter mismatch. Spending it here is what makes
     // signers stop reading it.
-    const text = trailingDataWarning({ extraBytes: 8, trailing: '0x6a85e1e325afea44' });
-    expect(text).not.toContain('DO NOT SIGN');
-  });
-
-  it('should say the parameters shown are correct', () => {
-    const text = trailingDataWarning({ extraBytes: 8, trailing: '0x6a85e1e325afea44' });
-    expect(text).toContain('parameters are verified');
+    expect(trailingDataWarning({ extraBytes: 8 }).toLowerCase()).not.toContain('do not sign');
   });
 
   it('should use the singular for one byte', () => {
-    expect(trailingDataWarning({ extraBytes: 1, trailing: '0xff' })).toContain('1 byte after');
+    expect(trailingDataWarning({ extraBytes: 1 })).toContain('has 1 byte after');
   });
 });

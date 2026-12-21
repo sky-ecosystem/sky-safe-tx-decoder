@@ -199,8 +199,8 @@ export default function TransactionAnalysis() {
             from any Safe, nobody proposed it, and it cannot be signed.
           </p>
           <p className="text-sm text-fuchsia-900 mt-2">
-            The hash check below will fail. That is expected: the fixture carries a placeholder
-            safeTxHash, and the app recomputes the real one rather than trusting it.
+            The fixture safeTxHash is computed from the fixture fields. The app recomputes the hash
+            and compares the two. Fixture 40 carries a wrong safeTxHash to show the mismatch.
           </p>
         </div>
       )}

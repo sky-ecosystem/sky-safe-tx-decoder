@@ -36,7 +36,6 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SENTINEL_SAFE = getAddress('0xfeedfacefeedfacefeedfacefeedfacefeedface')
 const OTHER_OWNER = getAddress('0xabbaabbaabbaabbaabbaabbaabbaabbaabbaabba')
 const ZERO_ADDRESS: Address = '0x0000000000000000000000000000000000000000'
-const ZERO_HASH = `0x${'00'.repeat(32)}`
 
 interface Fields {
   to: Address
@@ -80,16 +79,19 @@ function emit(name: string, fields: Fields, description: string, cowOrders: Reco
     confirmations: [],
     dataDecoded: null,
   }
+  // Both files carry the safeTxHash computed from their own fields, so the
+  // app and the CLI show the match state.
+  const safeTxHash = calculateSafeTxHash(1, SENTINEL_SAFE, fields, '1.3.0').safeTxHash
   write(`packages/ui/src/dev/fixtures/${name}.json`, {
     description,
     version: '1.3.0',
-    transaction: { ...record, safeTxHash: ZERO_HASH },
+    transaction: { ...record, safeTxHash },
     cowOrders,
   })
   write(`examples/${name}.json`, {
     description,
     version: '1.3.0',
-    transaction: { ...record, safeTxHash: calculateSafeTxHash(1, SENTINEL_SAFE, fields, '1.3.0').safeTxHash },
+    transaction: { ...record, safeTxHash },
   })
   write(`examples/${name}.paste.json`, {
     to: fields.to,

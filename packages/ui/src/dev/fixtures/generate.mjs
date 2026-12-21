@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 // viem is a dependency of the core package, not of the UI package, so resolve
 // it from there rather than adding a UI dependency for a one-off script.
 const require = createRequire(new URL('../../../../core/package.json', import.meta.url))
-const { encodeFunctionData, getAddress, parseAbi } = require('viem')
+const { encodeAbiParameters, encodeFunctionData, getAddress, hashTypedData, parseAbi, parseAbiParameters } = require('viem')
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
@@ -32,6 +32,22 @@ const CONFIGURATOR = getAddress('0xb7E61Df6CAb0A51E9A5dab1A7DD3f942dDe5b929')
 const RATE_LIMITS = getAddress('0xE016Ae733A77Ba77E7907aAA749394Fc5e75C0e1')
 const CONTROLLER = getAddress('0xbf83F5974B932c7D842254042717D6A2706CE5eE')
 
+/** Uniswap v3 AUSD/USDC, the pool of the Grove Uniswap v3 rate limits. */
+const AUSD_USDC_POOL = getAddress('0xbAFeAd7c60Ea473758ED6c6021505E8BBd7e8E5d')
+
+/** A fabricated controller address. It is not a PAU Controller and has no dispatch table. */
+const UNKNOWN_CONTROLLER = getAddress('0xc0dec0dec0dec0dec0dec0dec0dec0dec0dec0de')
+
+/**
+ * Grove UniswapV3Facet.setMaxSlippage(pool, maxSlippage) as the Controller
+ * receives it: call selector 0x140aad6a. 995e15 means the result must reach
+ * 99.5% of the expected amount.
+ */
+const SET_MAX_SLIPPAGE = `0x140aad6a${encodeAbiParameters(parseAbiParameters('address, uint256'), [
+  AUSD_USDC_POOL,
+  995_000_000_000_000_000n,
+]).slice(2)}`
+
 /**
  * Fabricated owner and delegate, used by the delegated-proposal fixture. Not
  * real accounts. Checksummed by viem rather than written by hand.
@@ -42,8 +58,8 @@ const MOCK_DELEGATE = getAddress('0xde1e6a7ede1e6a7ede1e6a7ede1e6a7ede1e6a7e')
 /**
  * The only keys a fixture's `extra` may set. These are service metadata about
  * who proposed and executed a transaction, and when. The signed fields and the
- * placeholder `safeTxHash` are deliberately not in this list: a fixture must
- * never be able to assert a hash the app would then appear to verify.
+ * `safeTxHash` are deliberately not in this list: the hash is always computed
+ * from the signed fields, and a fixture cannot override either.
  */
 const ALLOWED_EXTRA_KEYS = [
   'submissionDate',
@@ -68,6 +84,45 @@ function checkedExtra(fixture) {
 }
 
 const UINT256_MAX = (1n << 256n) - 1n
+
+const ZERO = '0x0000000000000000000000000000000000000000'
+
+/**
+ * The EIP-712 safeTxHash of a fixture: Safe 1.3.0 on chain 1, a call to the
+ * Configurator with value 0 and zero gas fields.
+ */
+function safeTxHash(data, nonce) {
+  return hashTypedData({
+    domain: { chainId: 1, verifyingContract: MOCK_SAFE },
+    types: {
+      SafeTx: [
+        { name: 'to', type: 'address' },
+        { name: 'value', type: 'uint256' },
+        { name: 'data', type: 'bytes' },
+        { name: 'operation', type: 'uint8' },
+        { name: 'safeTxGas', type: 'uint256' },
+        { name: 'baseGas', type: 'uint256' },
+        { name: 'gasPrice', type: 'uint256' },
+        { name: 'gasToken', type: 'address' },
+        { name: 'refundReceiver', type: 'address' },
+        { name: 'nonce', type: 'uint256' },
+      ],
+    },
+    primaryType: 'SafeTx',
+    message: {
+      to: CONFIGURATOR,
+      value: 0n,
+      data,
+      operation: 0,
+      safeTxGas: 0n,
+      baseGas: 0n,
+      gasPrice: 0n,
+      gasToken: ZERO,
+      refundReceiver: ZERO,
+      nonce: BigInt(nonce),
+    },
+  })
+}
 
 const setRateLimit = (key, maxAmount, slope) =>
   encodeFunctionData({
@@ -118,11 +173,11 @@ const FIXTURES = [
     nonce: 3,
     name: 'pas-controller-action',
     description:
-      'Operation 4 of 4: run a staged controller action. The inner calldata is not decoded; the keccak256 hash BeamState authorises on is surfaced instead.',
+      'Operation 4 of 4: run a staged controller action on the Grove PAU Controller. The inner call is UniswapV3Facet.setMaxSlippage on the Uniswap v3 AUSD/USDC pool, decoded through the PAU dispatch table.',
     data: encodeFunctionData({
       abi: ABI,
       functionName: 'callControllerAction',
-      args: [CONTROLLER, '0x140aad6a0000000000000000000000000000000000000000000000000000000000000001'],
+      args: [CONTROLLER, SET_MAX_SLIPPAGE],
     }),
   },
 
@@ -160,8 +215,26 @@ const FIXTURES = [
     nonce: 7,
     name: 'pas-unlimited-bad-slope',
     description:
-      'maxAmount is type(uint256).max but slope is not zero. On a key locked unlimited this reverts; on any other key it sets an effectively unbounded limit.',
+      'maxAmount is type(uint256).max and slope is not zero.',
     data: setRateLimit(LIMIT_USDS_MINT, UINT256_MAX, 1n),
+  },
+  {
+    nonce: 38,
+    name: 'pas-close-limit',
+    description:
+      'maxAmount is 0. LIMIT_USDS_MINT set to 0 with slope 0.',
+    data: setRateLimit(LIMIT_USDS_MINT, 0n, 0n),
+  },
+  {
+    nonce: 41,
+    name: 'pas-controller-action-unknown',
+    description:
+      'A staged controller action on a controller address that is not a PAU Controller. The inner calldata is not decoded.',
+    data: encodeFunctionData({
+      abi: ABI,
+      functionName: 'callControllerAction',
+      args: [UNKNOWN_CONTROLLER, SET_MAX_SLIPPAGE],
+    }),
   },
 
   // --- Lifecycle rendering, not decoder behaviour ---
@@ -208,17 +281,16 @@ for (const fixture of FIXTURES) {
       gasToken: '0x0000000000000000000000000000000000000000',
       refundReceiver: '0x0000000000000000000000000000000000000000',
       nonce: String(fixture.nonce),
-      // Deliberately not a real safeTxHash. The app recomputes the hash and
-      // will report a mismatch, which is the honest outcome for fabricated
-      // data. See the dev banner.
-      safeTxHash: `0x${'00'.repeat(32)}`,
+      // Computed from the fields above, as Safe 1.3.0 on chain 1 computes it.
+      // The app recomputes it and shows the match state.
+      safeTxHash: safeTxHash(fixture.data, fixture.nonce),
       isExecuted: false,
       isSuccessful: null,
       confirmations: [],
       dataDecoded: null,
       // Optional per-fixture service metadata, restricted to
       // ALLOWED_EXTRA_KEYS so a fixture cannot override a signed field or the
-      // placeholder safeTxHash. Absent on most fixtures.
+      // computed safeTxHash. Absent on most fixtures.
       ...checkedExtra(fixture),
     },
   }

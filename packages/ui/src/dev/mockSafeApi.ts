@@ -39,9 +39,11 @@
  *
  * ## Honest hashes
  *
- * Fixtures carry a placeholder `safeTxHash`. The app recomputes the hash from
- * the transaction fields and will report a mismatch, which is the correct
- * outcome for fabricated data. Nothing here fakes a passing verification.
+ * Each fixture carries the `safeTxHash` its generator computed from its own
+ * fields, so a fixture shows the match state. The app recomputes the hash from
+ * the fields and compares, as for a real Safe. Fixture 40,
+ * `spbeam-set-hash-mismatch`, carries the hash of a different transaction to
+ * show the mismatch state.
  */
 
 /** Unique to this module. A production bundle must not contain it. */
@@ -106,7 +108,7 @@ function json(body: unknown): Response {
  * The sentinel Safe's on-chain nonce.
  *
  * Every fixture is served as not executed. With this nonce, fixtures 0 to 12
- * count as used and 13 to 27 as queued, so proposer mode recommends 28 and
+ * count as used and 13 to 41 as queued, so proposer mode recommends 42 and
  * can show both nonce warnings.
  */
 const MOCK_ONCHAIN_NONCE = 13

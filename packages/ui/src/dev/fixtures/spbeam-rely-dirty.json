@@ -1,0 +1,22 @@
+{
+  "description": "Synthetic SPBEAM rely, nonce 39: the address word has a non-zero high byte. The calldata is malformed, so the decoding is withheld.",
+  "version": "1.3.0",
+  "transaction": {
+    "safe": "0xfeEDfaCeFeEdFaceFEedFACefEEDFaCEfEeDfAce",
+    "to": "0x36B072ed8AFE665E3Aa6DaBa79Decbec63752b22",
+    "value": "0",
+    "data": "0x65fae35e010000000000000000000000abbaabbaabbaabbaabbaabbaabbaabbaabbaabba",
+    "operation": 0,
+    "safeTxGas": "0",
+    "baseGas": "0",
+    "gasPrice": "0",
+    "gasToken": "0x0000000000000000000000000000000000000000",
+    "refundReceiver": "0x0000000000000000000000000000000000000000",
+    "nonce": "39",
+    "isExecuted": false,
+    "isSuccessful": null,
+    "confirmations": [],
+    "dataDecoded": null,
+    "safeTxHash": "0x3c571271c0daa307de96bd8073c95e8c727ad3ca1b6e9a445b865d64b1d81a13"
+  }
+}

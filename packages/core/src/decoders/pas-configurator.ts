@@ -1,37 +1,33 @@
 /**
  * Custom decoder for the Sky PAS Configurator
- * (Parallelized Allocation System — the cBEAM entry point)
+ * (Parallelized Allocation System, the cBEAM entry point)
  *
  * Contract: 0xb7E61Df6CAb0A51E9A5dab1A7DD3f942dDe5b929 (Ethereum mainnet)
  *
  * Why this decoder exists: not because no ABI is available. The Configurator is
  * verified on Sourcify, so the Sourcify fallback already decodes it in the web
  * UI with correct types and correct values. What that decoding cannot give a
- * signer is **meaning**. A raw `setRateLimit` renders as:
+ * signer is meaning. A raw `setRateLimit` renders a 32-byte keccak hash where
+ * the signer needs the name of a rate limit, a bare integer where the signer
+ * needs an amount, a per-second refill where the signer needs a per-day
+ * figure, and 78 digits of `type(uint256).max` where the signer needs
+ * "unlimited". The CLI has no Sourcify fallback, so there this decoder is also
+ * the only path to any PAS decoding at all.
  *
- *   - a 32-byte keccak hash where the signer needs the name of a rate limit,
- *   - a bare integer with no decimals where the signer needs an amount,
- *   - a per-second refill rate where the signer needs "X per day",
- *   - 78 digits of `type(uint256).max` where the signer needs "UNLIMITED".
- *
- * Every one of those is correct output that a signer cannot act on. Closing
- * that gap is the whole job of this decoder. The CLI has no Sourcify fallback,
- * so there this decoder is also the only path to any PAS decoding at all.
- *
- * The ABI below is transcribed from the source verified on Sourcify — exact
+ * The ABI below is transcribed from the source verified on Sourcify, exact
  * match on both creation and runtime bytecode, `src/Configurator.sol:
  * Configurator`, solc 0.8.24+commit.e11b9ed9, not a proxy. The deployed
  * contract exposes exactly two state-changing functions, and both are here. It
- * is pinned to one address on one network — this decoder never guesses an ABI
+ * is pinned to one address on one network. This decoder never guesses an ABI
  * from a selector lookup, and every decode is re-encoded and compared against
  * the raw calldata before it is returned.
  *
- * What this decoder deliberately does NOT do: claim whether a call raises or
- * lowers a limit. That depends on the limit's current on-chain value, which is
- * not in the calldata. Saying "this is a decrease" from calldata alone would be
- * a guess, and a decrease is precisely the case PAS permits without a ceiling
- * or a cooldown. The decoder states the values and tells the signer which
- * on-chain reads settle the question.
+ * Output uses the plain-language format: a title, labeled rows and details.
+ *
+ * What this decoder does not do: claim whether a call raises or lowers a
+ * limit. That depends on the limit's current on-chain value, which is not in
+ * the calldata, and a decrease is the case PAS permits without a ceiling or a
+ * cooldown. The decoder states the values and names the reads that settle it.
  *
  * Source: https://github.com/sky-ecosystem/pas
  */
@@ -39,15 +35,32 @@
 import type { Address, Hex } from 'viem'
 import { decodeFunctionData, keccak256, parseAbi } from 'viem'
 import type { CustomDecoder, DecodedFunction, DecodedTransactionData } from './types.js'
-import { checkReencode } from './sky-common.js'
+import { checkReencode, singleCallResult, type Row } from './sky-common.js'
 import {
-  formatRateLimitAmount,
-  formatRateLimitSlope,
   isUnlimitedAmount,
+  rateLimitAmountText,
+  rateLimitPerDayText,
+  rateLimitPerSecondText,
   resolveRateLimitKey,
   type KeyOperandCandidate,
 } from './pas-common.js'
+import { contractName } from './tree-common.js'
 import { CONTRACTS_BY_NETWORK } from '../contracts/index.js'
+import { decodePauControllerCall } from './pau-agent.js'
+import { findPauControllerTable, pauFrozenTableCaveat, type PauControllerTable } from './pau-common.js'
+import { PAU_DISPATCH_TABLES } from './pau-dispatch-table.js'
+
+/** The PAS Configurator on Ethereum mainnet. */
+export const PAS_CONFIGURATOR_ADDRESS: Address = '0xb7E61Df6CAb0A51E9A5dab1A7DD3f942dDe5b929'
+
+/** `callControllerAction(address,bytes)`. */
+export const PAS_CALL_CONTROLLER_ACTION_SELECTOR = '0x7051c19c'
+
+/**
+ * The PAS BeamState the Configurator reads. `Configurator.beamState()` returns
+ * this address, read on 2026-12-21. It is an immutable.
+ */
+export const PAS_BEAM_STATE: Address = '0x1A1879E66547F90bfF87D45A5b0335950E019E02'
 
 /**
  * Configurator ABI — the two external state-changing functions.
@@ -55,7 +68,7 @@ import { CONTRACTS_BY_NETWORK } from '../contracts/index.js'
  * `zzz` and `beamState` are views and cannot appear in a Safe transaction, so
  * they are left out rather than padding the surface this decoder claims.
  */
-const PAS_CONFIGURATOR_ABI = parseAbi([
+export const PAS_CONFIGURATOR_ABI = parseAbi([
   'function setRateLimit(address rateLimits, bytes32 key, uint256 maxAmount, uint256 slope)',
   'function callControllerAction(address controller, bytes data)',
 ])
@@ -84,9 +97,15 @@ function operandCandidates(network: string): KeyOperandCandidate[] {
  * PAS Configurator decoder
  */
 export class PASConfiguratorDecoder implements CustomDecoder {
-  readonly contractAddress: Address = '0xb7E61Df6CAb0A51E9A5dab1A7DD3f942dDe5b929'
+  readonly contractAddress: Address = PAS_CONFIGURATOR_ADDRESS
   readonly contractName = 'PAS Configurator'
   readonly network = 'ethereum'
+
+  /**
+   * The frozen PAU dispatch tables. A controller action to a PAU Controller in
+   * these tables is decoded as the Controller receives it.
+   */
+  constructor(private readonly tables: readonly PauControllerTable[] = PAU_DISPATCH_TABLES) {}
 
   canDecode(to: Address, data: Hex): boolean {
     return to.toLowerCase() === this.contractAddress.toLowerCase() && data.length > 10
@@ -104,32 +123,32 @@ export class PASConfiguratorDecoder implements CustomDecoder {
     // Re-encode and byte-compare. viem's decoder ignores bytes appended past
     // the end of the encoded arguments, so without this check a transaction
     // carrying extra trailing calldata would render as a clean, ordinary call.
-    const reencode = checkReencode(PAS_CONFIGURATOR_ABI, functionName, decodedArgs, data)
+    const result = singleCallResult(main, checkReencode(PAS_CONFIGURATOR_ABI, functionName, decodedArgs, data))
 
-    // Trailing bytes leave the decoded parameters correct, so this is a warning
-    // about bytes the display does not cover, not a reason to distrust the
-    // display. It stays out of generalWarnings, which the UI renders as
-    // "decoder verification failed". See spbeam.ts.
-    if (reencode.status === 'trailing') {
-      main.warnings = [...(main.warnings ?? []), ...reencode.warnings]
-      main.trailingCalldata = reencode.trailing
-      if (main.riskLevel !== 'high') main.riskLevel = 'medium'
-      return { main, isMulticall: false }
+    // A decoded controller action carries its inner call as a child. A
+    // withheld decoding has no children: applyReencode removes them.
+    const inner = result.main.children
+    if (!inner || inner.length === 0) return result
+    delete result.main.children
+    if (inner.some(call => call.riskLevel === 'high')) result.main.riskLevel = 'high'
+    const failures = inner.filter(call => call.reencodeFailure !== undefined).flatMap(call => call.warnings ?? [])
+    const generalWarnings = [...new Set([...(result.generalWarnings ?? []), ...failures])]
+    return {
+      main: result.main,
+      nested: inner,
+      isMulticall: true,
+      ...(generalWarnings.length > 0 ? { generalWarnings } : {}),
     }
-
-    if (reencode.status !== 'exact') {
-      main.warnings = [...(main.warnings ?? []), ...reencode.warnings]
-      main.riskLevel = 'high'
-      return { main, isMulticall: false, generalWarnings: reencode.warnings }
-    }
-
-    return { main, isMulticall: false }
   }
 
   getSupportedFunctions(): string[] {
     return ['setRateLimit', 'callControllerAction']
   }
 
+  /**
+   * Dispatch to the per-function decoder. The ABI holds only these functions,
+   * so `decodeFunctionData` throws on any other selector.
+   */
   private decodeFunction(functionName: string, args: readonly unknown[]): DecodedFunction {
     switch (functionName) {
       case 'setRateLimit':
@@ -137,16 +156,18 @@ export class PASConfiguratorDecoder implements CustomDecoder {
       case 'callControllerAction':
         return this.decodeCallControllerAction(args)
       default:
-        return this.decodeUnsupported(functionName, args)
+        throw new Error(`PAS Configurator decoder has no case for ${functionName}`)
     }
   }
 
   /**
    * Decode setRateLimit(address rateLimits, bytes32 key, uint256 maxAmount, uint256 slope)
    *
-   * The routine cBEAM operation. Three of its four parameters are opaque in a
-   * raw render, and this is where the gap between "correct" and "actionable"
-   * is widest.
+   * The routine cBEAM operation. Configurator.sol lines 93 to 137: a key locked
+   * unlimited accepts only `(type(uint256).max, 0)` and reverts with
+   * `Configurator/unlimited-incorrect-params` otherwise. Any other key is
+   * bounded by the BeamState ceiling, and an increase waits for the hop
+   * cooldown.
    */
   private decodeSetRateLimit(args: readonly unknown[]): DecodedFunction {
     const [rateLimits, key, maxAmount, slope] = args as [Address, Hex, bigint, bigint]
@@ -156,72 +177,45 @@ export class PASConfiguratorDecoder implements CustomDecoder {
     // amount in one of its own operands (Basin counts units of `asset`), which
     // is only known once the operands have been recovered by preimage.
     const denomination = resolved?.denomination
-    const warnings: string[] = []
-
-    // --- The key ---------------------------------------------------------
-    // The full bytes32 stands alone. The resolved name and each operand become
-    // their own rows rather than being packed into one value, so a long hash
-    // and a long address never share a line and each address can be rendered
-    // as an address.
-    if (!resolved) {
-      warnings.push(
-        `⚠️ Rate-limit key ${key} could not be resolved to a name. This build recomputes ` +
-          `keccak preimages to identify a key, and none matched — the key may be scoped to a ` +
-          `contract this build does not know about. Match it against the rate-limit key ` +
-          `registry by hand before signing. Do not sign a key you cannot name.`
-      )
-    }
-
-    // --- The unlimited sentinel -----------------------------------------
     const unlimitedMax = isUnlimitedAmount(maxAmount)
-    if (unlimitedMax && slope === 0n) {
+    const warnings: string[] = []
+    const rows: Row[] = []
+
+    if (!resolved) {
+      rows.push({ label: 'Key', value: key })
       warnings.push(
-        `⚠️ This re-pins the key as UNLIMITED (maxAmount = type(uint256).max, slope = 0). ` +
-          `On a key locked unlimited these are the only arguments the contract accepts; any ` +
-          `other pair reverts with Configurator/unlimited-incorrect-params. Confirm why an ` +
-          `unlimited key is being touched at all — the unlimited keys are the intended ` +
-          `emergency-exit paths.`
+        '⚠️ The key in the Key row does not match a known rate limit. Match it against the rate-limit key ' +
+          'registry before signing.'
       )
-    } else if (unlimitedMax && slope !== 0n) {
-      warnings.push(
-        `⚠️ maxAmount is type(uint256).max but slope is not 0. If this key is locked ` +
-          `unlimited the call reverts with Configurator/unlimited-incorrect-params. If it is ` +
-          `not, this sets an effectively unbounded limit. Verify which case applies before ` +
-          `signing.`
-      )
+    } else {
+      rows.push({ label: 'Governs', value: resolved.definition.summary })
+      resolved.operandParts.forEach((part, i, all) => {
+        rows.push({
+          label: all.length > 1 ? `Scoped to (${i + 1} of ${all.length})` : 'Scoped to',
+          value: part.address ?? part.label,
+        })
+      })
+    }
+    rows.push({ label: 'RateLimits contract', value: rateLimits })
+
+    if (!denomination) {
+      rows.push({ label: 'Unit', value: 'Raw integers. The calldata does not fix the decimals of this key.' })
+    } else if (denomination.note) {
+      rows.push({ label: 'Unit', value: denomination.note })
     }
 
-    // A zero slope is NOT warned about. It is an ordinary configuration here:
-    // governance seeds keys with slope 0 routinely, so warning on it would fire
-    // constantly and teach a signer to skip the warning block. The slope value
-    // already says what it means inline.
-
-    // --- Fully closing a limit -------------------------------------------
-    if (maxAmount === 0n) {
-      warnings.push(
-        `⚠️ maxAmount is 0. This closes the rate limit completely — every operation gated ` +
-          `by this key stops.`
-      )
-    }
-
-    // Direction and ceiling belong in the explanation, not the warning block.
-    // They are true of every setRateLimit call, and a warning that always fires
-    // is not a warning.
-    const directionNote =
-      `\n\nDirection and ceiling are not in the calldata. Read getRateLimitData(key) on ` +
-      `${rateLimits}, and getMaxChange / getHop / getInitRateLimits on the BeamState, to ` +
-      `confirm whether this raises or lowers the limit and whether it is within bounds.`
-
-    const denominationNote = denomination?.note ? `\n\nNote: ${denomination.note}` : ''
-    const scaleNote = denomination
-      ? ''
-      : `\n\nAmounts are shown as raw integers only. The decimal scale of this key is not ` +
-        `determined by the calldata, so no scaled value is shown rather than a possibly ` +
-        `wrong one.`
-
-    const summary = resolved
-      ? `\n\nWhat the limit governs: ${resolved.definition.summary}`
-      : ''
+    const name = resolved ? resolved.definition.name : 'in the Key row'
+    // A zero slope states that the limit does not refill over time. Facets can
+    // still restore capacity, for example on a withdrawal, so the sentence
+    // names the time-based refill only. Unlimited with slope
+    // 0 is the re-pin pair, where a refill has no meaning.
+    const amount = rateLimitAmountText(maxAmount, denomination)
+    const title =
+      slope !== 0n
+        ? `The sender sets the PAS rate limit ${name} to ${amount}, refilling ${rateLimitPerDayText(slope, denomination)}.`
+        : unlimitedMax
+          ? `The sender sets the PAS rate limit ${name} to ${amount}.`
+          : `The sender sets the PAS rate limit ${name} to ${amount}. The limit does not refill over time.`
 
     return {
       name: 'setRateLimit',
@@ -229,88 +223,72 @@ export class PASConfiguratorDecoder implements CustomDecoder {
       parameters: [
         { name: 'rateLimits', type: 'address', value: rateLimits },
         { name: 'key', type: 'bytes32', value: key },
-        {
-          name: 'key name',
-          type: 'string',
-          value: resolved ? resolved.definition.name : 'UNRESOLVED',
-        },
-        ...(resolved?.operandParts ?? []).map((part, i, all) => ({
-          name: all.length > 1 ? `scoped to (${i + 1} of ${all.length})` : 'scoped to',
-          type: part.address ? 'address' : 'string',
-          value: part.address ? `${part.address}` : part.label,
-        })),
-        {
-          name: 'maxAmount',
-          type: 'uint256',
-          // When the denomination is known, the annotated string carries the
-          // correct scale and the UI's decimals picker is redundant. When it is
-          // not known, the bare integer is emitted instead so the picker stays
-          // live — the picker only renders an ADDITIONAL scaled view and never
-          // replaces the raw value, and an unresolved key is precisely the case
-          // where a signer needs to try a scale by hand. The explanation states
-          // that the scale is undetermined either way.
-          // The unlimited sentinel always keeps its label — 78 digits of
-          // type(uint256).max is the one value a picker cannot help with.
-          value:
-            denomination || unlimitedMax
-              ? formatRateLimitAmount(maxAmount, denomination)
-              : maxAmount.toString(),
-        },
-        { name: 'slope', type: 'uint256', value: formatRateLimitSlope(slope, denomination, { unlimitedMax }) },
+        { name: 'maxAmount', type: 'uint256', value: maxAmount },
+        { name: 'slope', type: 'uint256', value: slope },
       ],
-      explanation:
-        `Set a Sky PAS rate limit through the Configurator (the cBEAM entry point).\n\n` +
-        `  • RateLimits contract — ${rateLimits}\n` +
-        `  • Key — ${resolved ? resolved.definition.name : 'UNRESOLVED'}\n` +
-        `    ${key}\n` +
-        `  • maxAmount — ${formatRateLimitAmount(maxAmount, denomination)}\n` +
-        `  • slope — ${formatRateLimitSlope(slope, denomination, { unlimitedMax })}` +
-        summary +
-        denominationNote +
-        scaleNote +
-        directionNote,
-      warnings,
-      // High when the key cannot be named — a signer is told to reject a key
-      // they cannot match to the registry — and high when an unlimited key is
-      // touched at all, since those are the intended emergency-exit paths.
-      riskLevel: !resolved || unlimitedMax ? 'high' : 'medium',
+      title,
+      rows,
+      detailRows: [
+        ...(unlimitedMax ? [{ label: 'Maximum amount', value: 'type(uint256).max' }] : []),
+        { label: 'Slope', value: rateLimitPerSecondText(slope, denomination) },
+        {
+          label: 'Ceiling and cooldown',
+          value: 'Read getMaxChange, getHop and getInitRateLimits on the PAS BeamState.',
+        },
+        { label: 'PAS BeamState', value: PAS_BEAM_STATE },
+      ],
+      explanation: '',
+      ...(warnings.length > 0 ? { warnings } : {}),
+      riskLevel: warnings.length > 0 ? 'high' : 'low',
     }
   }
 
   /**
    * Decode callControllerAction(address controller, bytes data)
    *
-   * The inner `data` is calldata aimed at a third contract. BeamState authorises
-   * it by `keccak256(data)` — `isControllerActionEnabled(keccak256(data),
-   * controller)` — so that hash, not the inner function name, is what governs
-   * whether the call is permitted. It is shown explicitly.
+   * Configurator.sol lines 139 to 145: the Configurator calls `controller`
+   * with `data` by a plain CALL, after BeamState confirms the action hash,
+   * `keccak256(data)`. The call sends no ETH.
    *
-   * No attempt is made to decode the inner call. This decoder holds no ABI for
-   * an arbitrary controller, and inventing one from a selector lookup is
-   * exactly what this tool declines to do. The full inner calldata is shown
-   * instead so it can be compared against the staged action.
+   * When `controller` is a PAU Controller in the frozen dispatch tables,
+   * `data` is decoded exactly as the PAU decoder decodes a forwarded
+   * Controller call, by `decodePauControllerCall`. The decoded call is a child
+   * of this call, with its own title, rows, details, warnings and re-encode
+   * check. It carries the frozen-table note. The web UI checks its selector
+   * with the same `getDispatches` read as any other PAU call.
+   *
+   * For any other controller, `data` is not decoded, and a warning asks the
+   * signer to decode it. The full calldata is in the Inner calldata row.
    */
   private decodeCallControllerAction(args: readonly unknown[]): DecodedFunction {
     const [controller, innerData] = args as [Address, Hex]
 
     const actionHash = keccak256(innerData)
-    const innerSelector = innerData.length >= 10 ? innerData.slice(0, 10) : '(no selector)'
+    const hasSelector = innerData.length >= 10
+    const label = contractName(controller, this.network)
+    const table = findPauControllerTable(this.tables, controller)
 
-    const warnings: string[] = [
-      `⚠️ This executes pre-staged calldata against another contract. BeamState authorises ` +
-        `it by hash: isControllerActionEnabled(${actionHash}, ${controller}). Confirm that ` +
-        `exact hash was staged by a spell or Timelock batch. If it was not, the call reverts ` +
-        `with Configurator/not-valid-data.`,
-      `⚠️ The inner calldata is NOT decoded here. This build holds no ABI for an arbitrary ` +
-        `controller and will not guess one from a selector. Decode the inner call against ` +
-        `the controller's own verified ABI and confirm it matches the staged action.`,
-    ]
-
-    if (innerData === '0x' || innerData.length < 10) {
-      warnings.push(
-        `⚠️ The inner calldata carries no 4-byte selector. Confirm this is the staged action ` +
-          `and not a malformed or truncated payload.`
+    const warnings: string[] = []
+    let children: DecodedFunction[] | undefined
+    if (table) {
+      const child = decodePauControllerCall(
+        { network: this.network, tables: this.tables },
+        controller,
+        innerData,
+        0n,
+        'Inner call'
       )
+      // The frozen-table note goes on a decoded call only. A Not decoded
+      // call names the table in its own warning.
+      if (child.name !== 'not decoded') {
+        child.warnings = [...(child.warnings ?? []), pauFrozenTableCaveat(table.frozenAtDate)]
+      }
+      children = [child]
+    } else {
+      warnings.push('⚠️ Before signing, decode the inner calldata in the Inner calldata row.')
+      if (!hasSelector) {
+        warnings.push('⚠️ The inner calldata does not have a 4-byte selector. Confirm it is the staged action.')
+      }
     }
 
     return {
@@ -319,42 +297,26 @@ export class PASConfiguratorDecoder implements CustomDecoder {
       parameters: [
         { name: 'controller', type: 'address', value: controller },
         { name: 'data', type: 'bytes', value: innerData },
-        { name: 'keccak256(data)', type: 'bytes32', value: actionHash },
-        { name: 'inner selector', type: 'bytes4', value: innerSelector },
       ],
-      explanation:
-        `Execute a pre-staged controller action through the Sky PAS Configurator.\n\n` +
-        `  • Controller — ${controller}\n` +
-        `  • Authorisation key (keccak256 of the inner calldata) —\n    ${actionHash}\n` +
-        `  • Inner selector — ${innerSelector}\n` +
-        `  • Inner calldata (full) —\n    ${innerData}\n\n` +
-        `The Configurator forwards this calldata to the controller with a plain CALL. It ` +
-        `only permits calldata whose keccak256 hash BeamState already holds as an enabled ` +
-        `action for that controller, so governance staged this exact byte sequence in ` +
-        `advance. Verifying it means matching the hash above against the staged action, and ` +
-        `decoding the inner calldata against the controller's own verified ABI.`,
-      warnings,
-      riskLevel: 'high',
+      title: `The sender runs a staged action on the ${label ?? 'controller in the Controller row'}.`,
+      rows: [
+        { label: 'Controller', value: controller },
+        { label: 'Inner calldata', value: innerData },
+      ],
+      detailRows: [
+        { label: 'Action hash', value: actionHash },
+        { label: 'Inner selector', value: hasSelector ? innerData.slice(0, 10) : 'None' },
+        {
+          label: 'Authorization',
+          value: 'Read isControllerActionEnabled(action hash, controller) on the PAS BeamState.',
+        },
+        { label: 'PAS BeamState', value: PAS_BEAM_STATE },
+      ],
+      explanation: '',
+      ...(warnings.length > 0 ? { warnings } : {}),
+      ...(children ? { children } : {}),
+      riskLevel: warnings.length > 0 ? 'medium' : 'low',
     }
   }
 
-  /**
-   * Handle functions in the ABI that have no dedicated decoder
-   */
-  private decodeUnsupported(functionName: string, args: readonly unknown[]): DecodedFunction {
-    return {
-      name: functionName,
-      signature: `${functionName}(...)`,
-      parameters: args.map((arg, i) => ({
-        name: `arg${i}`,
-        type: 'unknown',
-        value: String(arg),
-      })),
-      explanation: `⚠️ Function "${functionName}" is recognised but not yet fully supported by this decoder.`,
-      warnings: [
-        `Custom decoder for "${functionName}" is not yet implemented. Verify transaction carefully.`,
-      ],
-      riskLevel: 'medium',
-    }
-  }
 }

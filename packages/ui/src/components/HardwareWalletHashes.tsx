@@ -15,6 +15,19 @@ import { HashCaseToggle } from './HashHex';
 import { NestedSafeHashes } from './NestedSafeHashes';
 import { DerivationTag, SafeTxHashDerivation } from './SafeTxHashDerivation';
 
+/** The sentence that reports a safeTxHash mismatch, in the summary and in this section. */
+export const SAFE_TX_HASH_MISMATCH =
+  'The Safe API reports a different safeTxHash for this transaction. This can be a sign of tampering. Do not sign this transaction.';
+
+/**
+ * Queued page only: whether the computed safeTxHash differs from the one the
+ * Safe API reported. Proposer mode has nothing to compare with until the
+ * transaction exists, so it never mismatches.
+ */
+export function safeTxHashMismatch(hashes: SafeTxHashResult, hashCheck: HashCheck): boolean {
+  return hashCheck.kind === 'queued' && hashes.safeTxHash !== hashCheck.apiSafeTxHash;
+}
+
 export function HardwareWalletHashes({
   network,
   chainId,
@@ -32,7 +45,8 @@ export function HardwareWalletHashes({
 }) {
   // Queued page only: the computed hash against the one the Safe API reported.
   // Proposer mode has nothing to compare with until the transaction exists.
-  const hashesMatch = hashCheck.kind === 'queued' && hashes.safeTxHash === hashCheck.apiSafeTxHash;
+  const mismatch = safeTxHashMismatch(hashes, hashCheck);
+  const hashesMatch = hashCheck.kind === 'queued' && !mismatch;
 
   return (
     <div className="border-2 border-blue-300 rounded-lg overflow-hidden">
@@ -59,9 +73,10 @@ export function HardwareWalletHashes({
             ) : undefined
           }
         >
-          {hashCheck.kind === 'queued' && !hashesMatch && (
+          {mismatch && (
             <div role="alert" className="mt-3 bg-red-50 border-2 border-red-300 rounded-lg p-4">
-              <p className="font-semibold text-red-900">The safeTxHash does not match the Safe API.</p>
+              <p className="font-semibold text-red-900">The Safe API reports a different safeTxHash for this transaction.</p>
+              <p className="text-sm text-red-900 mt-1">This can be a sign of tampering.</p>
               <p className="text-sm text-red-900 mt-1">Do not sign this transaction.</p>
             </div>
           )}

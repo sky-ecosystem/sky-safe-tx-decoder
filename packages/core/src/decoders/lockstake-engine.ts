@@ -8,7 +8,7 @@
 import type { Address, Hex } from 'viem'
 import { decodeFunctionData, parseAbi } from 'viem'
 import type { CustomDecoder, DecodedFunction, DecodedTransactionData } from './types.js'
-import { checkReencode } from './sky-common.js'
+import { applyReencode, checkReencode } from './sky-common.js'
 import { contractName, readableAmount } from './tree-common.js'
 
 const SKY: Address = '0x56072C95FAA701256059aa122697B133aDEd9279'
@@ -243,6 +243,7 @@ export class LockstakeEngineDecoder implements CustomDecoder {
     return {
       main: decoded,
       isMulticall: false,
+      ...(decoded.reencodeFailure ? { generalWarnings: [...(decoded.warnings ?? [])] } : {}),
     }
   }
 
@@ -309,10 +310,17 @@ export class LockstakeEngineDecoder implements CustomDecoder {
         riskLevel: 'none',
       }
 
+      applyReencodeCheck(main, 'multicall', decoded.args, data)
+      // A failed check withholds the decoding, the nested calls included.
+      if (main.reencodeFailure) return { main, isMulticall: false, generalWarnings: [...(main.warnings ?? [])] }
+      const nestedFailures = [
+        ...new Set(nestedCalls.filter(call => call.reencodeFailure).flatMap(call => call.warnings ?? [])),
+      ]
       return {
-        main: applyReencodeCheck(main, 'multicall', decoded.args, data),
+        main,
         nested: nestedCalls,
         isMulticall: true,
+        ...(nestedFailures.length > 0 ? { generalWarnings: nestedFailures } : {}),
       }
     } catch (error) {
       throw new Error(`Failed to decode multicall: ${error instanceof Error ? error.message : String(error)}`)
@@ -697,14 +705,5 @@ function applyReencodeCheck(
   args: readonly unknown[],
   data: Hex
 ): DecodedFunction {
-  const reencode = checkReencode(LOCKSTAKE_ENGINE_ABI, functionName, args, data)
-  if (reencode.status === 'exact') return fn
-  fn.warnings = [...(fn.warnings ?? []), ...reencode.warnings]
-  if (reencode.status === 'trailing') {
-    fn.trailingCalldata = reencode.trailing
-    if (fn.riskLevel !== 'high') fn.riskLevel = 'medium'
-  } else {
-    fn.riskLevel = 'high'
-  }
-  return fn
+  return applyReencode(fn, checkReencode(LOCKSTAKE_ENGINE_ABI, functionName, args, data))
 }

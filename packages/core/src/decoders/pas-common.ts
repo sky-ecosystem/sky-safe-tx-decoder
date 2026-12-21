@@ -236,7 +236,7 @@ export const RATE_LIMIT_KEYS: readonly RateLimitKeyDefinition[] = [
     shapeDenomination: {
       // The pool-only key meters the 1e18-normalised sum across both pool
       // tokens. The token-and-pool keys meter raw token amounts.
-      address: { symbol: '(1e18-normalised)', decimals: 18, note: 'Aggregate across both pool tokens, normalised to 1e18.' },
+      address: { symbol: 'normalised units', decimals: 18, note: 'The sum across both pool tokens, each normalised to 18 decimals.' },
     },
     summary: 'Add liquidity to one Uniswap v3 pool.',
   },
@@ -255,7 +255,7 @@ export const RATE_LIMIT_KEYS: readonly RateLimitKeyDefinition[] = [
     shapeDenomination: {
       // The pool-only key meters the 1e18-normalised sum across both pool
       // tokens. The token-and-pool keys meter raw token amounts.
-      address: { symbol: '(1e18-normalised)', decimals: 18, note: 'Aggregate across both pool tokens, normalised to 1e18.' },
+      address: { symbol: 'normalised units', decimals: 18, note: 'The sum across both pool tokens, each normalised to 18 decimals.' },
     },
     summary: 'Remove liquidity from one Uniswap v3 pool.',
   },
@@ -497,66 +497,58 @@ export function isUnlimitedAmount(value: bigint): boolean {
   return value === UINT256_MAX
 }
 
-/**
- * Render a rate-limit amount.
- *
- * The raw integer is always first and always complete. A scaled view is
- * appended only when the key's denomination is known; otherwise the caller is
- * told the scale is undetermined rather than shown a plausible-looking number.
- */
-export function formatRateLimitAmount(
-  value: bigint,
-  denomination?: RateLimitDenomination
-): string {
-  if (isUnlimitedAmount(value)) {
-    return `UNLIMITED (type(uint256).max = ${value.toString()})`
-  }
-  if (!denomination) {
-    return `${value.toString()} (raw integer; denomination not determined from calldata)`
-  }
-  return `${value.toString()} = ${formatUnitsLoose(value, denomination.decimals, {
-    group: true,
-  })} ${denomination.symbol}`
+/** The unit word of a rate-limit amount: the token symbol, or raw units when the key does not fix one. */
+function unitOf(denomination?: RateLimitDenomination): string {
+  return denomination ? denomination.symbol : 'raw units'
 }
 
 /**
- * Render a refill slope, which the contract stores as units per second.
- *
- * `RateLimits.getCurrentRateLimit` computes
- * `min(slope * elapsed + lastAmount, maxAmount)`, so the slope is what decides
- * how fast a spent limit comes back. Per second is not a figure a signer can
- * sanity-check, so the per-day equivalent is given alongside the raw value.
- *
- * `context.unlimitedMax` changes what a zero slope means. Paired with a
- * `maxAmount` of `type(uint256).max` it is the required argument for an
- * unlimited key — the contract routes that pair to `setUnlimitedRateLimitData`
- * and rejects any other pair. Calling it "never refills" there would be wrong:
- * an unlimited limit never depletes in the first place.
+ * A rate-limit amount for a sentence: "1,000,000 USDS", "unlimited" for
+ * `type(uint256).max`, or the raw integer in raw units when the key does not
+ * fix a denomination. The raw integer goes in the details.
  */
-export function formatRateLimitSlope(
-  value: bigint,
-  denomination?: RateLimitDenomination,
-  context: { unlimitedMax?: boolean } = {}
-): string {
-  if (value === 0n && context.unlimitedMax) {
-    return '0 — required for an unlimited key; the limit does not deplete, so it has nothing to refill'
-  }
+export function rateLimitAmountText(value: bigint, denomination?: RateLimitDenomination): string {
+  if (isUnlimitedAmount(value)) return 'unlimited'
+  if (!denomination) return `${value.toString()} raw units`
+  return `${formatUnitsLoose(value, denomination.decimals, { group: true })} ${denomination.symbol}`
+}
 
-  if (value === 0n) {
-    return '0 (raw integer) — the limit never refills once spent'
-  }
+/**
+ * The refill of a rate limit per day, for a sentence.
+ *
+ * The contract stores the slope as units per second.
+ * `RateLimits.getCurrentRateLimit` computes
+ * `min(slope * elapsed + lastAmount, maxAmount)`. Per second is not a figure a
+ * signer can check, so this gives the per-day figure:
+ *
+ * - exact when it is a whole number of tokens, or when the key does not fix a
+ *   denomination ("8640000 raw units per day");
+ * - "about N" rounded to a whole number of tokens when it is at least 1 token;
+ * - "about N" rounded to 6 decimals below 1 token, or the exact value without
+ *   "about" when 6 decimals hold it.
+ *
+ * The exact per-second value goes in the details. See `rateLimitPerSecondText`.
+ */
+export function rateLimitPerDayText(slope: bigint, denomination?: RateLimitDenomination): string {
+  const perDay = slope * SECONDS_PER_DAY
+  if (!denomination) return `${perDay.toString()} raw units per day`
+  const unit = 10n ** BigInt(denomination.decimals)
+  const symbol = denomination.symbol
+  if (perDay % unit === 0n) return `${(perDay / unit).toLocaleString('en-US')} ${symbol} per day`
+  if (perDay >= unit) return `about ${((perDay + unit / 2n) / unit).toLocaleString('en-US')} ${symbol} per day`
+  const places = Math.min(6, denomination.decimals)
+  const step = 10n ** BigInt(denomination.decimals - places)
+  if (perDay % step === 0n) return `${formatUnitsLoose(perDay / step, places)} ${symbol} per day`
+  const rounded = (perDay + step / 2n) / step
+  if (rounded === 0n) return `less than ${formatUnitsLoose(1n, places)} ${symbol} per day`
+  return `about ${formatUnitsLoose(rounded, places)} ${symbol} per day`
+}
 
-  const perDay = value * SECONDS_PER_DAY
-  if (!denomination) {
-    return (
-      `${value.toString()} per second (raw integer; denomination not determined from ` +
-      `calldata) = ${perDay.toString()} per day`
-    )
-  }
-
+/** The exact slope per second, for the details: the raw integer, and the scaled value where the key fixes one. */
+export function rateLimitPerSecondText(slope: bigint, denomination?: RateLimitDenomination): string {
+  if (!denomination) return `${slope.toString()} raw units per second`
   return (
-    `${value.toString()} per second = ` +
-    `${formatUnitsLoose(perDay, denomination.decimals, { group: true })} ` +
-    `${denomination.symbol} per day`
+    `${slope.toString()} per second ` +
+    `(${formatUnitsLoose(slope, denomination.decimals, { group: true })} ${unitOf(denomination)} per second)`
   )
 }

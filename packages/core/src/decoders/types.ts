@@ -54,6 +54,20 @@ export interface DecodedFunction {
   trailingCalldata?: Hex
 
   /**
+   * Set when the decoder's re-encode check failed: `mismatch` when the decoded
+   * parameters re-encode to different bytes than the calldata, `unverifiable`
+   * when the check could not run. Unset when the call re-encodes exactly or
+   * only has bytes after its arguments.
+   *
+   * This is the structured signal of a hard failure. A caller reads it, never
+   * the warning text. The call's decoding is withheld: it keeps a neutral
+   * title, the check's warning and rows, and none of the decoded title, rows,
+   * parameters or children. A failure anywhere in a decoding raises the
+   * decoding's `generalWarnings`.
+   */
+  reencodeFailure?: 'mismatch' | 'unverifiable'
+
+  /**
    * The call's position in a decoded call tree, as numbers only, for example
    * `1.2.3`: the first call, its second child, that child's third child. An
    * internal identifier. A renderer never shows it.

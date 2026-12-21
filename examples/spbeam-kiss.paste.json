@@ -1,0 +1,12 @@
+{
+  "to": "0x36B072ed8AFE665E3Aa6DaBa79Decbec63752b22",
+  "value": "0",
+  "data": "0xf29c29c4000000000000000000000000de1e6a7ede1e6a7ede1e6a7ede1e6a7ede1e6a7e",
+  "operation": 0,
+  "baseGas": "0",
+  "gasPrice": "0",
+  "gasToken": "0x0000000000000000000000000000000000000000",
+  "refundReceiver": "0x0000000000000000000000000000000000000000",
+  "nonce": 33,
+  "safeTxGas": "0"
+}

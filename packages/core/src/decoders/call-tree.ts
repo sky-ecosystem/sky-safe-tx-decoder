@@ -72,20 +72,29 @@ import {
 function fromRegistryResult(result: DecodedTransactionData, call: TreeCallInput, ctx: TreeContext): DecodedFunction {
   resolveSender(result, ctx)
   const node = placeNode({ ...result.main }, call)
-  if (result.nested && result.nested.length > 0) {
+  // A decoding withheld by its re-encode check has no children to show.
+  if (!node.reencodeFailure && result.nested && result.nested.length > 0) {
     node.children = result.nested.map((child, i) => {
       const path = childPath(call.path, i + 1)
       return {
         ...child,
         path,
-        location: `Call ${i + 1}`,
+        // A decoder that names the location keeps it, for example "Inner call".
+        location: child.location ?? `Call ${i + 1}`,
         ...(child.target ? {} : { target: call.to }),
       }
     })
   }
   if (result.generalWarnings && result.generalWarnings.length > 0) {
-    node.warnings = [...(node.warnings ?? []), ...result.generalWarnings]
-    node.riskLevel = 'high'
+    // A general warning repeats the warning of the call it belongs to: this
+    // call or one of its children. It shows once, on that call. Only a
+    // general warning no call carries goes on this call.
+    const carried = new Set(flattenTree([node]).flatMap(n => n.warnings ?? []))
+    const missing = result.generalWarnings.filter(warning => !carried.has(warning))
+    if (missing.length > 0) {
+      node.warnings = [...(node.warnings ?? []), ...missing]
+      node.riskLevel = 'high'
+    }
   }
   return liftChildRisk(node)
 }
@@ -178,9 +187,17 @@ function toTransactionData(root: DecodedFunction): DecodedTransactionData {
   if (trailing.length > 0) {
     warnings.push(`⚠️ Entries with bytes after the decoded arguments: ${where(trailing)}.`)
   }
-  const hardFailures = flattenTree([root])
-    .flatMap(node => node.warnings ?? [])
-    .filter(warning => warning.includes('DECODED DATA DOES NOT MATCH RAW CALLDATA'))
+  // A call whose re-encode check failed makes the whole decoding a failed
+  // verification. Read from the structured signal, never from the warning
+  // text. The failed call's decoding is withheld, so its warnings are the
+  // check's own.
+  const hardFailures = [
+    ...new Set(
+      flattenTree([root])
+        .filter(node => node.reencodeFailure !== undefined)
+        .flatMap(node => node.warnings ?? [])
+    ),
+  ]
   return {
     main: { ...main, warnings },
     ...(children && children.length > 0 ? { nested: children } : {}),

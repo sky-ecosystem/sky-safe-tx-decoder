@@ -17,7 +17,7 @@ import type { Abi, Address, Hex } from 'viem'
 import { formatUnits, getAddress } from 'viem'
 import { getAddressTag } from '../utils/address-tags.js'
 import type { DecodedFunction } from './types.js'
-import { checkReencode } from './sky-common.js'
+import { applyReencode, checkReencode } from './sky-common.js'
 import { CONTRACTS_BY_NETWORK } from '../contracts/index.js'
 import { ZERO_ADDRESS } from '../security/constants.js'
 import { isPauFrozenTableCaveat } from './pau-common.js'
@@ -107,10 +107,11 @@ export function checksum(address: string): Address {
 /**
  * Re-encode a decoded call and byte-compare it against its calldata.
  *
- * Trailing bytes leave the parameters correct. They add a warning, the
- * `trailingCalldata` signal and at least medium risk. A mismatch, or a check
- * that cannot run, means the display is not the bytes being signed, so it is
- * high risk.
+ * Trailing bytes leave the parameters correct. They add a warning, an Extra
+ * calldata row, the `trailingCalldata` signal and at least medium risk. A
+ * mismatch, or a check that cannot run, means the decoding is not the bytes
+ * being signed. The decoding is withheld, and the call is high risk. See
+ * `applyReencode`.
  */
 export function withReencode(
   fn: DecodedFunction,
@@ -119,16 +120,7 @@ export function withReencode(
   args: readonly unknown[],
   data: Hex
 ): DecodedFunction {
-  const reencode = checkReencode(abi, functionName, args, data)
-  if (reencode.status === 'exact') return fn
-  fn.warnings = [...(fn.warnings ?? []), ...reencode.warnings]
-  if (reencode.status === 'trailing') {
-    fn.trailingCalldata = reencode.trailing
-    if (fn.riskLevel !== 'high') fn.riskLevel = 'medium'
-  } else {
-    fn.riskLevel = 'high'
-  }
-  return fn
+  return applyReencode(fn, checkReencode(abi, functionName, args, data))
 }
 
 /** Raise a node's risk to at least `level`. */
@@ -245,10 +237,17 @@ const SUMMARY_PREFIXES = ['⚠️ High-risk entries below:', '⚠️ Entries wit
  * prints it as a plain note.
  */
 export function hasOwnFinding(node: DecodedFunction): boolean {
-  const own = (node.warnings ?? []).filter(
+  return ownWarnings(node).length > 0 || node.trailingCalldata !== undefined
+}
+
+/**
+ * The warnings that state a node's own findings: every warning except a tree
+ * summary and the PAU frozen-table note. A review summary quotes these.
+ */
+export function ownWarnings(node: DecodedFunction): string[] {
+  return (node.warnings ?? []).filter(
     w => !SUMMARY_PREFIXES.some(prefix => w.startsWith(prefix)) && !isPauFrozenTableCaveat(w)
   )
-  return own.length > 0 || node.trailingCalldata !== undefined
 }
 
 /**

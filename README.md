@@ -276,11 +276,11 @@ Currently included:
 | MultiSend                    | Standard Safe MultiSend                      | Batch transaction decoding                            |
 
 **SPBEAM** sets stability fees and the savings rate within governance-configured bounds.
-Rate values show basis points and percentage; ilk identifiers show their ASCII label
-alongside the full `bytes32`.
+Each rate shows as a percentage and in basis points, labeled with its ASCII id. The full
+`bytes32` ids are in the details.
 
 **StUsdsRateSetter** sets the stUSDS savings rate, ilk duty, debt ceiling and supply cap
-within governance-configured bounds.
+within governance-configured bounds. The debt ceiling and the supply cap show in USDS.
 
 **PAS Configurator** is the cBEAM entry point of the Parallelized Allocation System. It
 moves a Parallelized Allocation Unit's rate limits within governance-set ceilings without a

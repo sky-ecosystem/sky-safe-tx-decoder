@@ -110,20 +110,36 @@ documented in `packages/core/src/utils/token-decimals.ts`.
 
 ## Rendering rules
 
-- `slope` is stored as units per second. The decoder also renders units per day.
-- `type(uint256).max` renders as `UNLIMITED` with the full integer retained.
-- On an unlimited key, `slope = 0` is the value the contract requires. It is not reported as
-  a limit that never refills.
-- Where the denomination is unknown, `maxAmount` is emitted as a bare integer so the
-  decimals picker in the UI stays available.
-- Addresses, `bytes32` keys, and calldata render in full. A resolved label is shown beside
-  the full value, never in place of it.
+The decoder decodes. It does not simulate. Titles, rows and warnings state what the calldata
+says. They do not predict what the Configurator or RateLimits does with it, such as a revert.
+
+- The title states the key name, the maximum amount and the refill per day, for example
+  "The Safe sets the PAS rate limit LIMIT_USDS_MINT to 1,000,000 USDS, refilling about
+  1,000,000 USDS per day."
+- `slope` is stored as units per second. The title states the refill per day, rounded to a
+  whole number of tokens at 1 token or more, and to 6 decimals below that. "About" marks a
+  rounded value only. The exact per-second value is in the details.
+- `type(uint256).max` renders as unlimited. The raw value is in the parameters.
+- With `type(uint256).max` and slope 0, the title ends "to unlimited." The call does not
+  carry a warning.
+- With slope 0 and any other maximum amount, the title adds "The limit does not refill over time."
+  Facets can still restore capacity, for example ERC4626Facet on a withdrawal, so the sentence
+  names only the time-based refill.
+- With `type(uint256).max`, the title states the unlimited limit, with any slope. The call
+  does not carry a warning.
+- With a maximum amount of 0, the title states the limit of 0. The call does not carry a
+  warning.
+- A key that does not resolve carries one high-risk warning. The full `bytes32` is in the Key
+  row, and the amounts are raw integers.
+- Where the denomination is unknown, the amounts are raw integers, and a Unit row says so.
+- Addresses, `bytes32` keys, and calldata render in full, in rows or in the details.
 
 ## What the decoder does not do
 
 **It does not state whether a call raises or lowers a limit.** Direction and ceiling depend
-on the limit's current on-chain value, which is not in the calldata. The decoder reports the
-values and names the reads that settle it.
+on the limit's current on-chain value, which is not in the calldata. The title states the new
+values. The signer compares them with the requested values. The BeamState reads are in the
+details for an auditor.
 
 The relevant ceiling condition in the deployed source is a three-way disjunction:
 
@@ -133,11 +149,22 @@ maxAmount <= current.maxAmount ||
 maxAmount <= current.maxAmount * maxChange / WAD
 ```
 
-**It does not decode the inner calldata of `callControllerAction`.** No ABI for an arbitrary
-controller is available at this layer. The decoder surfaces `keccak256(data)` as its own
-parameter, because BeamState authorises the call through
-`isControllerActionEnabled(keccak256(data), controller)`. The full inner calldata and its
-selector are shown.
+**It decodes the inner calldata of `callControllerAction` only for a PAU Controller.** The
+Configurator calls `controller` with `data` by a plain CALL (Configurator.sol lines 139 to
+145). The call reads "The Safe runs a staged action on the Grove PAU Controller." Its rows are
+Controller and Inner calldata, in full. Its details hold the action hash, `keccak256(data)`,
+the inner selector and the read `isControllerActionEnabled(action hash, controller)` on the
+PAS BeamState.
+
+- When `controller` is a PAU Controller with a frozen dispatch table, `data` decodes as the PAU
+  decoder decodes a forwarded Controller call, by `decodePauControllerCall` in `pau-agent.ts`.
+  The decoded call is a child, "Inner call", with its own title, rows, details, warnings and
+  re-encode check. It carries the frozen-table note. The parent does not carry a warning. A
+  selector that is not in the table, or arguments that do not decode, give the PAU Not decoded
+  child. The web UI checks the inner selector with the PAU dispatch check. See PAU.md.
+- For any other controller, `data` is not decoded. The call carries one medium-risk warning:
+  "Before signing, decode the inner calldata in the Inner calldata row." Inner calldata
+  without a 4-byte selector adds a second warning.
 
 **It does not read chain state.** Denominations come from the table above, never from a
 `decimals()` call.
