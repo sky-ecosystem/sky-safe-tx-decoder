@@ -121,16 +121,34 @@ export function HashHex({ value, uppercase: uppercaseProp, keepCase = false, cla
   }
   const splitAt = Math.ceil(groups.length / 2);
 
-  // Color by global group index so parity carries across the half gap.
+  // Color by global group index so parity carries across the half gap. Each
+  // group is an inline block, so a narrow screen wraps between groups and
+  // never inside one.
   const renderGroups = (from: number, to: number) =>
     groups.slice(from, to).map((group, idx) => {
       const gi = from + idx;
       return (
-        <span key={gi} className={gi % 2 === 1 ? 'text-sky-400' : 'text-gray-200'}>
+        <span key={gi} className={`inline-block ${gi % 2 === 1 ? 'text-sky-400' : 'text-gray-200'}`}>
           {group}
         </span>
       );
     });
+
+  // Below the sm breakpoint each half shows as two lines of equal length, so
+  // a 32-byte hash reads as four even rows of four groups. From sm up, each
+  // half is one line.
+  const renderHalf = (from: number, to: number, prefix: boolean) => {
+    const mid = from + Math.ceil((to - from) / 2);
+    return (
+      <>
+        <span className="block sm:inline">
+          {prefix && <span className="inline-block text-gray-200">0x</span>}
+          {renderGroups(from, mid)}
+        </span>
+        <span className="block sm:inline">{renderGroups(mid, to)}</span>
+      </>
+    );
+  };
 
   // The copy button is pinned to the right edge of the box, so the buttons of
   // stacked boxes form one column. At phone width the value takes the whole
@@ -138,11 +156,8 @@ export function HashHex({ value, uppercase: uppercaseProp, keepCase = false, cla
   return (
     <span className={`flex flex-wrap items-start sm:items-center gap-x-4 gap-y-2 font-mono tracking-wide ${className}`}>
       <span className="flex flex-wrap items-baseline gap-x-5 gap-y-1 w-full sm:w-auto sm:flex-1 sm:min-w-0">
-        <span className="break-all">
-          {hasPrefix && <span className="text-gray-200">0x</span>}
-          {renderGroups(0, splitAt)}
-        </span>
-        <span className="break-all">{renderGroups(splitAt, groups.length)}</span>
+        <span className="break-all w-full sm:w-auto">{renderHalf(0, splitAt, hasPrefix)}</span>
+        <span className="break-all w-full sm:w-auto">{renderHalf(splitAt, groups.length, false)}</span>
       </span>
       <CopyHashButton value={value} label={keepCase ? 'Copy address' : 'Copy hash'} />
     </span>

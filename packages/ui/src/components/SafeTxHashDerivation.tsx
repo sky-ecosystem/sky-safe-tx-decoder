@@ -5,13 +5,12 @@
  *   chain ID + verifying contract  ->  domain hash
  *   domain hash + message hash     ->  safeTxHash
  *
- * Every label and value box shares one left edge and one width, so the eye
- * finds the edge once. Grouping is not shown by indenting. A band with a thin
- * left rule spans the values a device shows. Inside it, a lighter band marks
- * the chain ID and the verifying contract. The bands reach out with negative
- * margins and pad back in, and the rules are inset shadows, so neither moves
- * the content edge. Each arrow sits on the shared edge, directly under the
- * band it comes from.
+ * Two panels with the same padding hold the values: one for what the device
+ * shows, one for the safeTxHash. The padding is equal, so every label and
+ * value box shares one left edge and one width, and the copy buttons form one
+ * column. The panels have one soft fill and a rounded border, with no second
+ * band inside. Every arrow is the same glyph at the same x, centred in the
+ * gap between the values it connects.
  *
  * The chain ID shows only when the Safe version's domain includes chainId
  * (1.3.0 and later). Older domains hash the verifying contract alone.
@@ -50,17 +49,31 @@ export function DerivationTag({ children, tone = 'gray' }: { children: ReactNode
   );
 }
 
-/** The dark value box, one per value. */
+/** The dark value box, one per value. Its grouped colouring is what makes a hash easy to compare. */
 function ValueBox({ children }: { children: ReactNode }) {
   return <div data-value-box className="bg-gray-900 p-3 rounded-lg">{children}</div>;
 }
 
-/** Leads from the band above to the value below, on the shared edge. */
-function Arrow() {
+/** One panel. Both panels use this padding, so their content shares one edge. */
+function Panel({ caption, children }: { caption: ReactNode; children: ReactNode }) {
   return (
-    <div aria-hidden="true" className="flex h-7 text-gray-400">
-      <svg width="14" height="28" viewBox="0 0 14 28" fill="none" stroke="currentColor" strokeWidth="1.5">
-        <path d="M7 0v25M2 20l5 5 5-5" strokeLinecap="round" strokeLinejoin="round" />
+    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 sm:p-4">
+      <div className="text-xs font-medium text-gray-500 mb-3">{caption}</div>
+      <div className="space-y-4">{children}</div>
+    </div>
+  );
+}
+
+/**
+ * Points from the values above to the value below. Always the same glyph at
+ * the same x: `pl-3`/`sm:pl-4` match the panel padding, so inside or between
+ * panels it sits 12 px in from the value boxes' left edge.
+ */
+function Arrow({ between = false }: { between?: boolean }) {
+  return (
+    <div aria-hidden="true" className={`flex text-slate-400 ${between ? 'pl-[13px] sm:pl-[17px]' : ''}`}>
+      <svg className="ml-3" width="12" height="20" viewBox="0 0 12 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+        <path d="M6 1v17M1.5 13.5 6 18l4.5-4.5" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -80,7 +93,7 @@ export function SafeTxHashDerivation({
   safeAddress: string;
   version: string;
   hashes: SafeTxHashResult;
-  /** Where the signer compares the safeTxHash, or its check result. */
+  /** Where the signer compares the safeTxHash, or its check result. The caption of the second panel. */
   safeTxHashTag?: ReactNode;
   /** Rendered directly under the safeTxHash, for example a mismatch block. */
   children?: ReactNode;
@@ -90,28 +103,24 @@ export function SafeTxHashDerivation({
 
   return (
     <div>
-      <div className="-mx-3 px-3 sm:-mx-4 sm:px-4 py-3 bg-gray-50 shadow-[inset_2px_0_0_#9ca3af]">
-        <p className="text-xs font-medium text-gray-500 mb-2">Compare with your device</p>
-
-        <div className="-mx-1.5 px-1.5 sm:-mx-2 sm:px-2 py-3 bg-white shadow-[inset_2px_0_0_#d1d5db] space-y-3">
-          {withChainId && (
-            <Row label="Chain ID">
-              <ValueBox>
-                <span className="font-mono text-sm tracking-wide text-gray-200">
-                  {chainId} · {NETWORK_LABELS[network] ?? network}
-                </span>
-              </ValueBox>
-            </Row>
-          )}
-          <Row label="Verifying contract" note="The Safe address.">
+      <Panel caption="Compare with your device">
+        {withChainId && (
+          <Row label="Chain ID">
             <ValueBox>
-              <HashHex value={verifyingContract} keepCase className="text-sm" />
+              <span className="font-mono text-sm tracking-wide text-gray-200">
+                {chainId} · {NETWORK_LABELS[network] ?? network}
+              </span>
             </ValueBox>
           </Row>
+        )}
+        <Row label="Verifying contract" note="The Safe address.">
+          <ValueBox>
+            <HashHex value={verifyingContract} keepCase className="text-sm" />
+          </ValueBox>
+        </Row>
+        <div className="-my-2">
+          <Arrow />
         </div>
-
-        <Arrow />
-
         <Row
           label="Domain hash"
           tag={<DerivationTag>On some devices</DerivationTag>}
@@ -121,25 +130,25 @@ export function SafeTxHashDerivation({
             <HashHex value={hashes.domainHash} className="text-sm" />
           </ValueBox>
         </Row>
+        <Row label="Message hash" note="Hash of the transaction fields.">
+          <ValueBox>
+            <HashHex value={hashes.messageHash} className="text-sm" />
+          </ValueBox>
+        </Row>
+      </Panel>
 
-        <div className="mt-4">
-          <Row label="Message hash" note="Hash of the transaction fields.">
-            <ValueBox>
-              <HashHex value={hashes.messageHash} className="text-sm" />
-            </ValueBox>
-          </Row>
-        </div>
+      <div className="py-1">
+        <Arrow between />
       </div>
 
-      <Arrow />
-
-      <Row label="safeTxHash" tag={safeTxHashTag} note="Hash of the domain hash and the message hash.">
-        <ValueBox>
-          <HashHex value={hashes.safeTxHash} className="text-sm" />
-        </ValueBox>
-      </Row>
-
-      {children}
+      <Panel caption={safeTxHashTag ?? <DerivationTag>Compare with Safe&apos;s Hashes tab</DerivationTag>}>
+        <Row label="safeTxHash" note="Hash of the domain hash and the message hash.">
+          <ValueBox>
+            <HashHex value={hashes.safeTxHash} className="text-sm" />
+          </ValueBox>
+        </Row>
+        {children}
+      </Panel>
     </div>
   );
 }
