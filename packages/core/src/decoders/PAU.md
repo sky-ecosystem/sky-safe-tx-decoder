@@ -232,6 +232,8 @@ The check covers these calls to a PAU AdministeredAgent:
 | unavailable | no RPC, no network, a malformed answer, a wrong-length answer, or no frozen entry among the call selectors | The decoding renders. A banner above the card shows the frozen-table note. Its Details show the Controller, the frozen block and each call selector, in full, as rows. |
 | mismatch | at least one frozen entry for the call differs | The decoding is **withheld**. A high-risk block states that the on-chain mapping differs, shows the frozen and on-chain facet and delegate selector in full, and shows the raw calldata. The review summary counts one high entry for the call. |
 
+The `getDispatches` call has a time limit of 10 seconds (`PAU_DISPATCH_CHECK_TIMEOUT_MS`). When the RPC endpoint does not answer in that time, the outcome is unavailable.
+
 A transport problem never produces a mismatch. A mismatch banner that fires on a network
 hiccup is a banner a signer learns to ignore.
 

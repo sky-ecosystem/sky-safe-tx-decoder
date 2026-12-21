@@ -19,6 +19,7 @@ import type { Address, Hex } from 'viem';
 import { encodeAbiParameters, encodeFunctionData, parseAbi } from 'viem';
 import { decodeMultiSend } from '../security/multisend-decoder.js';
 import {
+  PAU_DISPATCH_CHECK_TIMEOUT_MS,
   mergePauVerificationTargets,
   pauVerificationFor,
   pauVerificationTargets,
@@ -297,6 +298,36 @@ describe('verifyPauDispatches — no verdict available', () => {
     });
 
     expect(result.status).toBe('unavailable');
+  });
+
+  it('reports unavailable when the RPC does not answer within the time limit', async () => {
+    vi.useFakeTimers();
+    try {
+      // A fetch that never settles, even when its signal aborts.
+      vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+
+      let settled = false;
+      const pending = verifyPauDispatches({
+        rpcUrl: RPC_URL,
+        target: { controller: GROVE_CONTROLLER, callSelectors: ['0xa5b7e02d'] },
+      }).then(result => {
+        settled = true;
+        return result;
+      });
+
+      await vi.advanceTimersByTimeAsync(PAU_DISPATCH_CHECK_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await pending;
+      expect(result.status).toBe('unavailable');
+      expect(result.mismatches).toEqual([]);
+      expect(result.frozenAtDate).toBe(groveTable.frozenAtDate);
+      const init = vi.mocked(fetch).mock.calls[0]![1] as RequestInit;
+      expect(init.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reports unavailable when the answer has the wrong number of entries', async () => {

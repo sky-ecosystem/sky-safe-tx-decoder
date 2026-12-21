@@ -24,6 +24,7 @@ All notable changes to this project are documented here.
   - PSMFacet `swapUSDSToUSDC` states the USDS spent as an amount, for example "1,000,000 USDS". It is exactly `usdcAmount * 1e12`: the facet buys through the PSM with `buyGemNoFee`, and the PSM conversion factor is immutable.
   - A max slippage of 0 states which Controller operations revert: deposits for Aave, `addLiquidity` and `removeLiquidity` for Uniswap v3. An Applies to row states the scope of the setting.
   - `setMaxExchangeRate` states the stored rate in the title. A Stored rate row appears only when the call stores 0 or reverts. Its Role row is under the details.
+  - The `getDispatches` call of the PAU dispatch check has a time limit of 10 seconds. When the RPC endpoint does not answer in that time, the check is unavailable and the banner shows the frozen-table note.
 
 ### Fixed
 

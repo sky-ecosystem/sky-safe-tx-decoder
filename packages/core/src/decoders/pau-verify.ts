@@ -18,7 +18,8 @@
  * - **verified** — every frozen entry matches the chain. Say so.
  * - **mismatch** — at least one does not. REFUSE to present the decoding. The
  *   decoded arguments are not trustworthy as a description of what executes.
- * - **unavailable** — no RPC, no network, or a malformed answer. Decode
+ * - **unavailable** — no RPC, no network, no answer within
+ *   {@link PAU_DISPATCH_CHECK_TIMEOUT_MS}, or a malformed answer. Decode
  *   normally with the frozen table date stated as a caveat. This is also the
  *   permanent state of the CLI, which makes no network calls.
  *
@@ -44,6 +45,12 @@ import {
   decodeExecTransaction,
   parseMultiSendStrict,
 } from './safe-exec.js'
+
+/**
+ * The time limit of the `getDispatches` call, in milliseconds. When the RPC
+ * endpoint does not answer in this time, the result is `unavailable`.
+ */
+export const PAU_DISPATCH_CHECK_TIMEOUT_MS = 10_000
 
 /** `getDispatches(bytes4[])` on the Controller. All Controllers expose it. */
 const GET_DISPATCHES_ABI = [
@@ -391,13 +398,42 @@ export async function verifyPauDispatches(opts: {
 }
 
 /**
- * One `eth_call`. Returns null on any transport failure, abort, or malformed
+ * One `eth_call`, with a time limit of {@link PAU_DISPATCH_CHECK_TIMEOUT_MS}.
+ * Returns null on any transport failure, abort, timeout, or malformed
  * response, so the caller reports `unavailable` rather than a verdict.
+ *
+ * The time limit races the whole call, so a fetch or a body read that ignores
+ * the abort signal still ends at the limit. An abort of `signal` aborts the
+ * fetch, as before.
  */
 async function rpcCall(
   rpcUrl: string,
   call: { to: string; data: Hex },
   signal?: AbortSignal
+): Promise<string | null> {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (signal?.aborted) abort()
+  else signal?.addEventListener('abort', abort, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>(resolve => {
+    timer = setTimeout(() => {
+      abort()
+      resolve(null)
+    }, PAU_DISPATCH_CHECK_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([sendRpcCall(rpcUrl, call, controller.signal), timeout])
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
+async function sendRpcCall(
+  rpcUrl: string,
+  call: { to: string; data: Hex },
+  signal: AbortSignal
 ): Promise<string | null> {
   try {
     const response = await fetch(rpcUrl, {
