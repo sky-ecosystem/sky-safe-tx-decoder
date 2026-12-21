@@ -2,7 +2,7 @@
  * Tests for the shared PAU helpers.
  *
  * The max-slippage cases are the point of this file. The value is stored
- * INVERTED relative to the usual convention — it is the minimum acceptable
+ * INVERTED relative to the usual convention: it is the minimum acceptable
  * fraction of expected output, not the deviation allowed — so both readings of
  * the number fail dangerously in opposite directions. `0` is the worst of them:
  * the facet rejects it with max-slippage-not-set, and a signer applying the
@@ -13,15 +13,23 @@ import { describe, it, expect } from 'vitest';
 import type { Hex } from 'viem';
 import {
   comparePauDispatch,
+  describeCctpDomain,
+  describeCctpTransfer,
   describeMaxExchangeRate,
   describeMaxSlippage,
   describePauDispatchMismatch,
+  describePsmUsdsSpent,
   findPauControllerTable,
+  isPauFrozenTableCaveat,
+  pauFrozenTableCaveat,
+  formatPauTableDate,
   findPauWire,
   readPauAmount,
   type PauWire,
 } from './pau-common.js';
 import { PAU_DISPATCH_TABLES } from './pau-dispatch-table.js';
+import { hasOwnFinding, treeFindings } from './tree-common.js';
+import type { DecodedFunction } from './types.js';
 
 const GROVE_CONTROLLER = '0xbf83F5974B932c7D842254042717D6A2706CE5eE';
 const UNISWAP_V3_FACET = '0x445D9Dc752F269Be48250f1A180CAC4c61cE4bab';
@@ -32,38 +40,66 @@ const groveTable = findPauControllerTable(PAU_DISPATCH_TABLES, GROVE_CONTROLLER)
 
 describe('describeMaxSlippage', () => {
   it('reads 0.999e18 as a 0.1% tolerance, not 99.9% slippage', () => {
-    const reading = describeMaxSlippage(999000000000000000n);
+    const reading = describeMaxSlippage(999000000000000000n, 'deposits');
     expect(reading.value).toBe('999000000000000000');
-    expect(reading.meaning).toContain('at least 99.9% of expected');
-    expect(reading.meaning).toContain('0.1% tolerance');
+    expect(reading.meaning).toContain('at least 99.9% of the expected amount');
+    expect(reading.meaning).toContain('The tolerance is 0.1%.');
+    expect(reading.short).toBe('a 0.1% tolerance');
     expect(reading.warning).toBeUndefined();
   });
 
   it('reads 1e18 as no slippage allowed', () => {
-    const reading = describeMaxSlippage(1000000000000000000n);
+    const reading = describeMaxSlippage(1000000000000000000n, 'deposits');
     expect(reading.value).toBe('1000000000000000000');
-    expect(reading.meaning).toContain('no slippage allowed');
+    expect(reading.meaning).toContain('The setting does not allow slippage.');
+    expect(reading.short).toBe('an exact match of the expected amount');
   });
 
   it('reads 0 as the unconfigured state, not zero tolerance', () => {
-    const reading = describeMaxSlippage(0n);
+    const reading = describeMaxSlippage(0n, 'deposits');
     expect(reading.value).toBe('0');
-    expect(reading.meaning).toContain('unset');
-    expect(reading.meaning).toContain('revert');
-    expect(reading.warning).toBeDefined();
-    expect(reading.warning).toContain('does NOT mean zero tolerance');
+    expect(reading.row).toBe('0');
+    expect(reading.warning).toBe('⚠️ With max slippage 0, deposits through the Controller revert.');
+    expect(reading.short).toBe('0, the unset state');
+    expect(describeMaxSlippage(0n, 'addLiquidity and removeLiquidity').warning).toBe(
+      '⚠️ With max slippage 0, addLiquidity and removeLiquidity through the Controller revert.'
+    );
+  });
+
+  it('states the value and its meaning in one row', () => {
+    expect(describeMaxSlippage(999000000000000000n, 'deposits').row).toBe(
+      '999000000000000000. The result must be at least 99.9% of the expected amount. The tolerance is 0.1%.'
+    );
   });
 
   it('warns when the value is above 1e18, which reverts every call', () => {
-    const reading = describeMaxSlippage(1000000000000000001n);
-    expect(reading.warning).toContain('above 1e18');
-    expect(reading.warning).toContain('above 1e18');
-    expect(reading.warning).toContain('reverts');
+    const reading = describeMaxSlippage(1000000000000000001n, 'deposits');
+    expect(reading.warning).toBe(
+      '⚠️ A max slippage above 1e18 requires more than the expected amount. Operations that read it can revert.'
+    );
+  });
+
+  it('states the percentage exactly, without rounding', () => {
+    // A truncating rendering showed 1e18 - 1 as a 0% tolerance.
+    const nearlyExact = describeMaxSlippage(999999999999999999n, 'deposits');
+    expect(nearlyExact.short).toBe('a 0.0000000000000001% tolerance');
+    expect(nearlyExact.meaning).toBe(
+      'The result must be at least 99.9999999999999999% of the expected amount. ' +
+        'The tolerance is 0.0000000000000001%.'
+    );
+    const tiny = describeMaxSlippage(1n, 'deposits');
+    expect(tiny.meaning).toBe(
+      'The result must be at least 0.0000000000000001% of the expected amount. ' +
+        'The tolerance is 99.9999999999999999%.'
+    );
+    expect(describeMaxSlippage(10n ** 11n - 1n, 'deposits').meaning).toContain('at least 0.0000099999999999%');
+    expect(describeMaxSlippage(10n ** 18n + 1n, 'deposits').short).toBe('100.0000000000000001% of the expected amount');
+    expect(describeMaxSlippage(995000000000000000n, 'deposits').short).toBe('a 0.5% tolerance');
   });
 
   it('keeps the full raw integer for every case', () => {
     for (const value of [0n, 1n, 999000000000000000n, 10n ** 18n, 10n ** 18n + 1n]) {
-      expect(describeMaxSlippage(value).value).toBe(value.toString());
+      expect(describeMaxSlippage(value, 'deposits').value).toBe(value.toString());
     }
   });
 });
@@ -76,6 +112,8 @@ describe('readPauAmount', () => {
     // The symbol stands alone; the address it came from is decoder metadata,
     // not calldata, and any calldata token renders in full as its own parameter.
     expect(reading.scaled).toMatch(/USDS$/);
+    // The same amount without the raw integer, for a sentence.
+    expect(reading.readable).toBe('5,000,000 USDS');
     expect(reading.note).toBeNull();
   });
 
@@ -103,14 +141,27 @@ describe('readPauAmount', () => {
       'ethereum',
       'UniswapV3Facet',
       'swap(address,address,uint256,uint256,uint24)',
-      2,
-      750000000000n,
+      3,
+      749250000000n,
       []
     );
     expect(reading.scaled).toBeNull();
     // A bare clause. The caller composes the sentence, so the reason is not
     // repeated once per parameter.
-    expect(reading.note).toBe('counts units of tokenIn');
+    expect(reading.note).toBe('counts units of the token received');
+  });
+
+  it('scales a Uniswap v3 swap amountIn by tokenIn, parameter 1', () => {
+    const reading = readPauAmount(
+      'ethereum',
+      'UniswapV3Facet',
+      'swap(address,address,uint256,uint256,uint24)',
+      2,
+      750000000000n,
+      ['0xbAFeAd7c60Ea473758ED6c6021505E8BBd7e8E5d', USDC, 750000000000n, 1n, 10]
+    );
+    expect(reading.scaled).toBe('750000000000 = 750,000 USDC');
+    expect(reading.readable).toBe('750,000 USDC');
   });
 
   it('says nothing about scale for a parameter that is not an amount', () => {
@@ -140,11 +191,11 @@ describe('readPauAmount', () => {
   });
 
   it('does not scale a facet function that shares a name with a denominated one', () => {
-    // AaveFacet.deposit(address aToken, uint256 amount) counts aTokens. The
+    // AaveFacet.deposit(address aToken, uint256 amount) counts the underlying token. The
     // denomination table is keyed by facet name for exactly this reason.
     const reading = readPauAmount('ethereum', 'AaveFacet', 'deposit(address,uint256)', 1, 1000n, []);
     expect(reading.scaled).toBeNull();
-    expect(reading.note).toContain('counts units of the aToken');
+    expect(reading.note).toBe('counts units of the underlying token of the aToken');
   });
 });
 
@@ -207,10 +258,87 @@ describe('the frozen table for Controller 0x24169Afb34fAe4D4356BC54Bd80319131e35
     '0x24169Afb34fAe4D4356BC54Bd80319131e35ca38'
   )!;
 
-  it('holds the 35 call selectors read from the Controller', () => {
-    // 15 from AAVE_FACET and USDS_FACET, 20 from PSM_FACET and ERC4626_FACET,
-    // which were wired at block 26176894.
-    expect(second.wires).toHaveLength(35);
+  it('holds the 55 call selectors read from the Controller', () => {
+    // 15 from AAVE_FACET and USDS_FACET. 20 from PSM_FACET and ERC4626_FACET,
+    // wired at block 26176894. 10 from CCTP_FACET, wired at block 26478415.
+    // 10 from TRANSFER_ASSET_FACET and NFAT_PRIME_FACET, wired at block 26594622.
+    expect(second.wires).toHaveLength(55);
+  });
+
+  /**
+   * The 20 call selectors reported in issue #23, pinned as literals from the
+   * issue table. Each row is call selector, delegate selector, signature.
+   */
+  const ADDED_IN_ISSUE_23 = [
+    {
+      facet: '0x4DA7608C331b8f135df5b985018933780eCd089D',
+      facetName: 'TransferAssetFacet',
+      integrationId: '0x5452414e534645525f41535345545f4641434554000000000000000000000000',
+      integrationLabel: 'TRANSFER_ASSET_FACET',
+      wires: [
+        ['0x18cb1daf', '0xa7811f56', 'getTransferRateLimitKey(address,address)'],
+        ['0x56ebb17a', '0xbeabacc8', 'transfer(address,address,uint256)'],
+        ['0xc58a1a66', '0xffa1ad74', 'VERSION()'],
+      ],
+    },
+    {
+      facet: '0xADf62692340e46EF90336f2e75ce3b37f1148873',
+      facetName: 'CCTPFacet',
+      integrationId: '0x434354505f464143455400000000000000000000000000000000000000000000',
+      integrationLabel: 'CCTP_FACET',
+      wires: [
+        ['0x2c7389a0', '0x62cef4b9', 'DESTINATION_CALLER()'],
+        ['0x3520c914', '0x3e413bee', 'usdc()'],
+        ['0x3c7020e9', '0xa24e0ef5', 'getDomainParameters(uint32)'],
+        ['0x6969ad0b', '0x0f32bb10', 'setDomainParameters(uint32,bytes32,uint32,uint32)'],
+        ['0x75ef4015', '0x5bd0f214', 'MIN_FINALITY_THRESHOLD()'],
+        ['0x87bd715a', '0xffa1ad74', 'VERSION()'],
+        ['0x9bbb03f2', '0x127febbd', 'toCCTPRateLimitKey()'],
+        ['0xb2a4d06f', '0x845da79b', 'getToDomainRateLimitKey(uint32)'],
+        ['0xd82592c1', '0xb9bbdcf2', 'transfer(uint256,uint32,uint64)'],
+        ['0xf9b8d11c', '0xe3329e32', 'cctp()'],
+      ],
+    },
+    {
+      facet: '0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8',
+      facetName: 'NFATPrimeFacet',
+      integrationId: '0x4e4641545f5052494d455f464143455400000000000000000000000000000000',
+      integrationLabel: 'NFAT_PRIME_FACET',
+      wires: [
+        ['0x43f7b5f5', '0x180c92e7', 'getWithdrawRateLimitKey(address)'],
+        ['0x440a8b3b', '0xacc10f11', 'collect(address,uint256,uint256)'],
+        ['0x9027aa28', '0xffa1ad74', 'VERSION()'],
+        ['0xba6cfa89', '0xf3fef3a3', 'withdraw(address,uint256)'],
+        ['0xe2f5e974', '0xd0804281', 'subscribe(address,uint256,bytes)'],
+        ['0xe952141a', '0xdf897ee4', 'getSubscribeRateLimitKey(address,address)'],
+        ['0xf348434d', '0x5285d449', 'getCollectRateLimitKey(address)'],
+      ],
+    },
+  ] as const;
+
+  it('maps the 20 call selectors from issue #23 to their facets and functions', () => {
+    let count = 0;
+    for (const { facet, facetName, integrationId, integrationLabel, wires } of ADDED_IN_ISSUE_23) {
+      for (const [callSelector, delegateSelector, signature] of wires) {
+        const wire = findPauWire(second, callSelector)!;
+        expect(wire, callSelector).toBeDefined();
+        expect(wire.facet).toBe(facet);
+        expect(wire.facetName).toBe(facetName);
+        expect(wire.delegateSelector).toBe(delegateSelector);
+        expect(wire.signature).toBe(signature);
+        expect(wire.integrationId).toBe(integrationId);
+        expect(wire.integrationLabel).toBe(integrationLabel);
+        count++;
+      }
+    }
+    expect(count).toBe(20);
+  });
+
+  it('does not wire any issue #23 call selector on the Grove Controller', () => {
+    const grove = findPauControllerTable(PAU_DISPATCH_TABLES, GROVE_CONTROLLER)!;
+    for (const { wires } of ADDED_IN_ISSUE_23) {
+      for (const [callSelector] of wires) expect(findPauWire(grove, callSelector)).toBeUndefined();
+    }
   });
 
   /** Pinned as literals, for the same reason as the Grove entries above. */
@@ -252,9 +380,10 @@ describe('describeMaxExchangeRate', () => {
     // 1e36 * 2e6 / 1e18: 2 USDC per share for an 18-decimal vault over USDC.
     expect(describeMaxExchangeRate(10n ** 18n, 2_000_000n)).toEqual({
       stored:
-        'Stores a max exchange rate of 1e36 * 2000000 / 1000000000000000000 = ' +
+        'The call stores a max exchange rate of 1e36 * 2000000 / 1000000000000000000 = ' +
         '2000000000000000000000000, rounded down. The rate counts raw asset units per raw ' +
         'share unit.',
+      rate: 2000000000000000000000000n,
     });
     expect(describeMaxExchangeRate(3n, 1n).stored).toContain(
       '= 333333333333333333333333333333333333,'
@@ -264,16 +393,17 @@ describe('describeMaxExchangeRate', () => {
   it('reads maxExpectedAssets 0 as blocking deposits, not as no cap', () => {
     const reading = describeMaxExchangeRate(10n ** 18n, 0n);
     expect(reading.stored).toContain('max exchange rate of 0');
-    expect(reading.warning).toContain('does NOT remove the cap');
+    expect(reading.warning).toContain('does not remove the cap');
   });
 
   it('reads both arguments 0 the same way, as the facet returns 0 before checking shares', () => {
-    expect(describeMaxExchangeRate(0n, 0n).warning).toContain('does NOT remove the cap');
+    expect(describeMaxExchangeRate(0n, 0n).warning).toContain('does not remove the cap');
   });
 
   it('warns that shares 0 with non-zero assets reverts', () => {
     const reading = describeMaxExchangeRate(0n, 1n);
-    expect(reading.stored).toContain('Stores nothing');
+    expect(reading.stored).toBe('The call reverts. It does not store a rate.');
+    expect(reading.rate).toBeUndefined();
     expect(reading.warning).toContain('ERC4626Facet/zero-shares');
   });
 });
@@ -285,7 +415,7 @@ describe('readPauAmount for ERC4626Facet', () => {
 
   it('leaves the asset amount unscaled and names its unit', () => {
     const reading = readPauAmount('ethereum', 'ERC4626Facet', DEPOSIT, 1, 10n ** 12n, [VAULT, 10n ** 12n, 1n]);
-    expect(reading).toEqual({ scaled: null, note: 'counts units of the vault asset' });
+    expect(reading).toEqual({ scaled: null, readable: null, note: 'counts units of the vault asset' });
   });
 
   it('denominates shares in the vault named by parameter 0', () => {
@@ -294,7 +424,7 @@ describe('readPauAmount for ERC4626Facet', () => {
     expect(unknown.note).toBe(`is denominated in the shares of the vault named by parameter 0 (${VAULT})`);
 
     const known = readPauAmount('ethereum', 'ERC4626Facet', DEPOSIT, 2, 10n ** 18n, [SUSDS, 1n, 10n ** 18n]);
-    expect(known).toEqual({ scaled: '1000000000000000000 = 1 sUSDS', note: null });
+    expect(known).toEqual({ scaled: '1000000000000000000 = 1 sUSDS', readable: '1 sUSDS', note: null });
   });
 
   it('does not borrow the Basin or Aave denominations for a same-named function', () => {
@@ -360,6 +490,9 @@ describe('comparePauDispatch', () => {
     })!;
     expect(mismatch.kind).toBe('not-wired');
     expect(mismatch.onChainFacet).toBeNull();
+    expect(describePauDispatchMismatch(mismatch)).toMatch(
+      /^Call selector 0x140aad6a is not wired on this Controller\. /
+    );
   });
 
   it('describes a mismatch with both values in full', () => {
@@ -374,5 +507,83 @@ describe('comparePauDispatch', () => {
     expect(text).toContain('0x73d76dbe');
     expect(text).toContain('0xdeadbeef');
     expect(text).not.toContain('…');
+  });
+});
+
+describe('describeCctpDomain', () => {
+  it('names a domain on Circle\'s list', () => {
+    expect(describeCctpDomain(6)).toEqual({
+      phrase: 'Base (CCTP domain 6)',
+      row: '6 (Base)',
+      short: 'Base',
+    });
+    expect(describeCctpDomain(0).phrase).toBe('Ethereum (CCTP domain 0)');
+    expect(describeCctpDomain(37).row).toBe('37 (X Layer)');
+  });
+
+  it('states the number alone for a domain not on the list', () => {
+    expect(describeCctpDomain(99)).toEqual({
+      phrase: 'CCTP domain 99',
+      row: '99',
+      short: 'CCTP domain 99',
+    });
+    // Noble is CCTP V1 only. CCTPFacet uses CCTP V2.
+    expect(describeCctpDomain(4).row).toBe('4');
+  });
+});
+
+describe('describeCctpTransfer', () => {
+  it('states the recipient read and the fee cap', () => {
+    const cctp = describeCctpTransfer('ethereum', [250000000000n, 6, 5n]);
+    expect(cctp.recipient).toBe(
+      'The call does not carry the recipient. Before signing, read the recipient for Base with ' +
+        'getDomainParameters(6) on the PAU Controller.'
+    );
+    expect(cctp.fees).toBe('At most 5 basis points of the amount. That is at most 125 USDC for this transfer.');
+  });
+
+  it('names an unknown domain by number', () => {
+    expect(describeCctpTransfer('ethereum', [1n, 99, 0n]).recipient).toBe(
+      'The call does not carry the recipient. Before signing, read the recipient for CCTP domain 99 ' +
+        'with getDomainParameters(99) on the PAU Controller.'
+    );
+  });
+});
+
+describe('describePsmUsdsSpent', () => {
+  it('states the USDS spent as usdcAmount * 1e12', () => {
+    expect(describePsmUsdsSpent('ethereum', 5000000n)).toBe('5 USDS');
+    expect(describePsmUsdsSpent('ethereum', 1000000000000n)).toBe('1,000,000 USDS');
+    expect(describePsmUsdsSpent('ethereum', 1n)).toBe('0.000001 USDS');
+  });
+});
+
+describe('pauFrozenTableCaveat', () => {
+  it('states the table date as D Mon YYYY', () => {
+    const note = pauFrozenTableCaveat('2026-12-16');
+    expect(note).toBe('Function names are from the PAU routing table as of 16 Dec 2026.');
+    expect(isPauFrozenTableCaveat(note)).toBe(true);
+  });
+
+  it('writes each table date in the same format', () => {
+    expect(pauFrozenTableCaveat('2026-10-06')).toBe('Function names are from the PAU routing table as of 6 Oct 2026.');
+    expect(formatPauTableDate('2027-01-31')).toBe('31 Jan 2027');
+    for (const table of PAU_DISPATCH_TABLES) {
+      expect(pauFrozenTableCaveat(table.frozenAtDate)).toMatch(
+        /^Function names are from the PAU routing table as of \d{1,2} [A-Z][a-z]{2} \d{4}\.$/
+      );
+    }
+  });
+
+  it('is not a finding', () => {
+    const node: DecodedFunction = {
+      name: 'batchCall',
+      signature: 'batchCall(address[],bytes[],uint256[])',
+      parameters: [],
+      warnings: [pauFrozenTableCaveat('2026-12-16')],
+      riskLevel: 'medium',
+    };
+    expect(hasOwnFinding(node)).toBe(false);
+    expect(treeFindings({ main: node })).toEqual({ high: [], medium: [] });
   });
 });

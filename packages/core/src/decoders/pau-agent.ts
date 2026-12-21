@@ -32,9 +32,16 @@
  *     issue on any difference (`.github/workflows/pau-dispatch.yml`).
  *
  * This decoder stays synchronous and pure like every other `CustomDecoder`, so
- * it works offline and in the CLI. Every decoding carries the frozen-at block
- * as a batch-level caveat — once for the batch, not once per call — which a
+ * it works offline and in the CLI. Every decoding carries the frozen table date
+ * as a batch-level note, once for the batch and not once per call, which a
  * surface that runs the live check drops. See `pauFrozenTableCaveat`.
+ *
+ * **Output.** The decoding uses the plain-language format of the call-tree
+ * decoders (`tree-common.ts`). The batch and each Controller call carry a
+ * `title`: one sentence built from the decoded arguments. Addresses go in
+ * labeled `rows`, in full. The facet, both selectors, the integration id and
+ * the ETH value of a zero-value call go in `detailRows`, which the renderers
+ * show only under the details. Each Controller call keeps its own warnings.
  *
  * `AdministeredAgent.call(address,bytes)` is decoded the same way, as a batch of
  * one. Safe 0x3dE688267Cf099307aBdd85F64D8efe03D0b2b26 sends Controller calls
@@ -51,16 +58,23 @@ import type { AbiParameter, Address, Hex } from 'viem'
 import { decodeFunctionData, parseAbi } from 'viem'
 import type { CustomDecoder, DecodedFunction, DecodedTransactionData } from './types.js'
 import { checkReencode } from './sky-common.js'
+import { contractName } from './tree-common.js'
 import {
   findPauControllerTable,
   findPauWire,
+  bytes32LowAddress,
+  describeCctpDomain,
+  describeCctpTransfer,
   describeMaxExchangeRate,
   describeMaxSlippage,
+  describePsmUsdsSpent,
   readPauAmount,
   pauFrozenTableCaveat,
-  PAU_FUNCTION_NOTES,
-  PAU_MAX_EXCHANGE_RATE_FUNCTIONS,
+  PAU_BYTES32_ADDRESS_PARAMS,
+  PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE,
+  PAU_CCTP_TRANSFER_FUNCTION,
   PAU_MAX_SLIPPAGE_FUNCTIONS,
+  PAU_MAX_SLIPPAGE_ZERO_REVERTS,
   type PauControllerTable,
   type PauWire,
 } from './pau-common.js'
@@ -116,12 +130,24 @@ export const PAU_ADMINISTERED_AGENTS: readonly PauAdministeredAgent[] = [
   },
 ]
 
+/** A labeled value on a decoded call. */
+type Row = { label: string; value: string }
+
+/**
+ * How a batch title names the agent. It defines the abbreviation PAU, which
+ * the titles of the calls below it use.
+ */
+const AGENT_NAME = 'Sky Parallelized Allocation Unit (PAU) AdministeredAgent'
+
+/** The subject of every Controller call title. The Controller address is in the Contract row. */
+const SUBJECT = 'The PAU Controller'
+
 /**
  * Render one decoded argument for display.
  *
  * Numeric scalars stay `bigint` so the UI's decimals picker remains live, which
  * is the right default where the denomination is not source-backed. Tuples and
- * arrays are flattened to a string, in full — no element is ever elided.
+ * arrays are flattened to a string, in full. No element is ever elided.
  */
 function renderValue(input: AbiParameter, value: unknown): string | bigint | boolean {
   if (typeof value === 'bigint') return value
@@ -201,8 +227,8 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
       // A batch of one. The ETH value is msg.value, which the calldata does not
       // carry, so it is passed as null rather than as a guessed zero.
       const [target, call] = decodedArgs as [Address, Hex]
-      nested = [this.decodeControllerCall(target, call, null, 0, 1)]
-      main = this.describeCall(target, nested)
+      nested = [this.decodeControllerCall(target, call, null, 0)]
+      main = this.describeCall(target)
     } else {
       const [targets, calls, values] = decodedArgs as [
         readonly Address[],
@@ -210,16 +236,14 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
         readonly bigint[],
       ]
       nested = targets.map((target, i) =>
-        this.decodeControllerCall(target, calls[i] ?? '0x', values[i] ?? 0n, i, targets.length)
+        this.decodeControllerCall(target, calls[i] ?? '0x', values[i] ?? 0n, i)
       )
-      main = this.describeBatch(targets, calls, values, nested)
+      main = this.describeBatch(targets, calls, values)
     }
 
-    // Anything a nested call flagged is lifted onto the batch, because the
-    // nested-call cards in the UI render name, signature, explanation and
-    // parameters but not their own warning list.
-    const lifted = nested.flatMap(call => call.warnings ?? [])
-    if (lifted.length > 0) main.warnings = [...(main.warnings ?? []), ...lifted]
+    // Each Controller call keeps its own warnings, and the renderers show them
+    // on that call. The batch takes the highest risk of its calls, so a rating
+    // on the batch names a finding inside it.
     if (nested.some(call => call.riskLevel === 'high')) main.riskLevel = 'high'
 
     // A nested re-encode mismatch means the displayed parameters are not the
@@ -268,41 +292,38 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
   /**
    * `call(address target, bytes data)`: one forwarded call.
    *
-   * Same shape as a batch: no per-call rows here, and the call itself carries
-   * its target and calldata. The frozen-table caveat is carried here once, as
-   * for a batch.
+   * Same shape as a batch: the call itself carries its target and calldata.
+   * The frozen-table note is carried here once, as for a batch.
    */
-  private describeCall(target: Address, nested: readonly DecodedFunction[]): DecodedFunction {
+  private describeCall(target: Address): DecodedFunction {
     const warnings: string[] = []
     const table = findPauControllerTable(this.tables, target)
-    if (table) warnings.push(pauFrozenTableCaveat(table.frozenAtBlock, table.frozenAtDate))
+    if (table) warnings.push(pauFrozenTableCaveat(table.frozenAtDate))
 
+    const title = `The sender sends 1 call through the ${AGENT_NAME}.`
     return {
       name: 'call',
       signature: 'call(address,bytes)',
       parameters: [],
-      explanation:
-        `Forwards 1 call through the Sky PAU AdministeredAgent ${this.contractAddress}, with ` +
-        `the ETH value sent to the agent. The call below shows the function that executes ` +
-        `and its arguments.`,
+      title,
+      explanation: title,
       warnings,
-      riskLevel: nested.some(call => call.riskLevel === 'high') ? 'high' : 'medium',
+      riskLevel: 'medium',
     }
   }
 
   /**
    * The batch itself.
    *
-   * Deliberately holds NO per-call rows. Each call's target, selector, value
-   * and calldata belong to that call, and a batch-level list of them made every
-   * call appear twice on screen: once as flat rows here, once as a decoded card
-   * below. Each nested call now carries its own `target` and `rawCalldata`.
+   * Holds NO per-call rows. Each call's target, selector, value and calldata
+   * belong to that call, and a batch-level list of them made every call appear
+   * twice on screen. Each nested call carries its own `target` and
+   * `rawCalldata`.
    */
   private describeBatch(
     targets: readonly Address[],
     calls: readonly Hex[],
-    values: readonly bigint[],
-    nested: readonly DecodedFunction[]
+    values: readonly bigint[]
   ): DecodedFunction {
     const parameters: DecodedFunction['parameters'] = [
       { name: 'calls', type: 'uint256', value: BigInt(targets.length) },
@@ -314,44 +335,43 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
     const warnings: string[] = []
     if (!lengthsAgree) {
       warnings.push(
-        `⚠️ The batch arrays are not the same length: ${targets.length} targets, ` +
-          `${calls.length} calldata entries, ${values.length} values. AdministeredAgent ` +
-          `requires them to match and reverts otherwise. Verify the raw calldata by hand.`
+        `⚠️ The batch arrays have different lengths: ${targets.length} targets, ` +
+          `${calls.length} calldata entries and ${values.length} values. The ` +
+          `AdministeredAgent reverts when the lengths differ. Verify the raw calldata by hand.`
       )
     }
 
     const nonZeroValue = values.some(value => value > 0n)
     if (nonZeroValue) {
       warnings.push(
-        `⚠️ At least one call in this batch forwards ETH. PAU allocator calls normally ` +
-          `forward zero. Confirm every non-zero value below.`
+        `⚠️ At least one call in the batch sends ETH. PAU allocator calls normally send 0 ETH. ` +
+          `Check the ETH sent row of each call below.`
       )
     }
 
-    // The frozen-table caveat, once for the batch rather than once per call.
-    // Repeating it under every call buried the decoded arguments, and the web
-    // UI drops it entirely because its verification banner covers freshness.
-    // One entry per distinct table, because a batch may reach two Controllers.
-    const seen = new Set<string>()
+    // The frozen-table note, once for the batch rather than once per call.
+    // Repeating it under every call buried the decoded arguments. The web UI
+    // drops it from a card that its live check covers.
+    // One entry per table date, because a batch may reach two Controllers.
+    // Two tables with the same date give the same sentence, which shows once.
     for (const target of targets) {
       const table = findPauControllerTable(this.tables, target)
       if (!table) continue
-      const key = `${table.frozenAtBlock}:${table.frozenAtDate}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      warnings.push(pauFrozenTableCaveat(table.frozenAtBlock, table.frozenAtDate))
+      const note = pauFrozenTableCaveat(table.frozenAtDate)
+      if (!warnings.includes(note)) warnings.push(note)
     }
 
+    const title =
+      `The sender sends ${targets.length} call${targets.length === 1 ? '' : 's'} through the ` +
+      `${AGENT_NAME}.`
     return {
       name: 'batchCall',
       signature: 'batchCall(address[],bytes[],uint256[])',
       parameters,
-      explanation:
-        `Forwards ${targets.length} call${targets.length === 1 ? '' : 's'} through the Sky PAU ` +
-        `AdministeredAgent ${this.contractAddress}. Each call below shows the function that ` +
-        `executes and its arguments.`,
+      title,
+      explanation: title,
       warnings,
-      riskLevel: nested.some(call => call.riskLevel === 'high') ? 'high' : 'medium',
+      riskLevel: 'medium',
     }
   }
 
@@ -365,111 +385,103 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
     target: Address,
     data: Hex,
     value: bigint | null,
-    index: number,
-    total: number
+    index: number
   ): DecodedFunction {
-    const position = `Call ${index + 1} of ${total}`
+    const location = `Call ${index + 1}`
+    const eth = ethValue(value)
 
     if (data.length < 10) {
-      return {
-        name: 'call with no selector',
-        signature: `${position} — no 4-byte selector`,
+      return withExplanation({
+        name: 'not decoded',
+        signature: 'no 4-byte selector',
         parameters: [],
         target,
         rawCalldata: data,
-        explanation:
-          `${position} carries no 4-byte selector, so nothing identifies what it calls.\n\n` +
-          `  • Target — ${target}\n` +
-          valueBullet(value),
+        location,
+        title: 'Not decoded. The call does not have a 4-byte selector.',
+        rows: eth.rows,
+        detailRows: eth.detailRows,
+        explanation: '',
         warnings: [
-          `⚠️ ${position} carries no 4-byte selector. Target ${target}, calldata ${data}. ` +
-            `Verify the raw calldata by hand before signing.`,
+          `⚠️ The call to the address in the Contract row does not have a 4-byte selector. The ` +
+            `tool cannot name the function. Verify the raw calldata by hand before signing.`,
         ],
         riskLevel: 'high',
-      }
+      })
     }
 
     const callSelector = selectorOf(data)
     const table = findPauControllerTable(this.tables, target)
 
     if (!table) {
-      return {
-        name: 'unknown Controller',
-        signature: `${position} — ${callSelector} on ${target}`,
+      return withExplanation({
+        name: 'not decoded',
+        signature: callSelector,
         parameters: [],
         target,
         rawCalldata: data,
-        explanation:
-          `${position} cannot be decoded. This build holds no dispatch table for ` +
-          `${target}.\n\n` +
-          `  • Target — ${target}\n` +
-          `  • Call selector — ${callSelector}\n` +
-          valueBullet(value) +
-          `\n` +
-          `Read getDispatch(${callSelector}) on ${target} and decode against the facet it ` +
-          `names before signing.`,
+        location,
+        title: 'Not decoded. The tool does not hold a PAU dispatch table for this address.',
+        rows: [{ label: 'Call selector', value: callSelector }, ...eth.rows],
+        detailRows: eth.detailRows,
+        explanation: '',
         warnings: [
-          `⚠️ ${position} targets ${target}, which is not a Controller this build holds a ` +
-            `dispatch table for. The call selector ${callSelector} cannot be resolved to a ` +
-            `function. Do not sign a call you cannot name.`,
+          `⚠️ The address in the Contract row is not a PAU Controller that the tool holds a ` +
+            `dispatch table for. The tool cannot name the function. Verify the raw calldata by ` +
+            `hand before signing. If the address is a PAU Controller, read getDispatch on it ` +
+            `with the selector in the Call selector row. Decode the call against the facet that ` +
+            `getDispatch names.`,
         ],
         riskLevel: 'high',
-      }
+      })
     }
 
     const wire = findPauWire(table, callSelector)
 
     if (!wire) {
-      return {
-        name: 'unknown call selector',
-        signature: `${position} — ${callSelector} on ${target}`,
+      return withExplanation({
+        name: 'not decoded',
+        signature: callSelector,
         parameters: [],
         target,
         rawCalldata: data,
-        explanation:
-          `${position} cannot be decoded. Call selector ${callSelector} is not in this ` +
-          `build's dispatch table for ${table.label} ${table.controller}, frozen at block ` +
-          `${table.frozenAtBlock} (${table.frozenAtDate}). A selector wired after that ` +
-          `block is absent from it.\n\n` +
-          `  • Controller — ${target}\n` +
-          `  • Call selector — ${callSelector}\n` +
-          valueBullet(value) +
-          `\n` +
-          `Read getDispatch(${callSelector}) on ${table.controller} and decode against the ` +
-          `facet it names before signing.`,
+        location,
+        title: 'Not decoded. The call selector is not in the frozen dispatch table.',
+        rows: [{ label: 'Call selector', value: callSelector }, ...eth.rows],
+        detailRows: eth.detailRows,
+        explanation: '',
         warnings: [
-          `⚠️ ${position} uses call selector ${callSelector} on Controller ${target}, which ` +
-            `is not in this build's frozen dispatch table (frozen at block ` +
-            `${table.frozenAtBlock}, ${table.frozenAtDate}). Do not sign a call you cannot ` +
-            `name.`,
+          `⚠️ The selector in the Call selector row is not in the frozen dispatch table of the ` +
+            `PAU Controller in the Contract row. The table is frozen at block ` +
+            `${table.frozenAtBlock} (${table.frozenAtDate}). A selector wired after that block ` +
+            `is not in the table. Read getDispatch on the Controller with that selector. Decode ` +
+            `the call against the facet that getDispatch names before signing.`,
         ],
         riskLevel: 'high',
-      }
+      })
     }
 
-    return this.decodeWiredCall(wire, target, data, value, position)
+    return this.decodeWiredCall(wire, target, data, value, location)
   }
 
   /**
    * Decode an inner call whose dispatch the frozen table covers.
    *
-   * The frozen-at block is NOT stated here. It is the same for every call in a
-   * batch, so it is carried once as a batch-level warning — see
-   * `pauFrozenTableCaveat`.
+   * The frozen table date is NOT stated here. It is the same for every call in a
+   * batch, so it is carried once on the batch. See `pauFrozenTableCaveat`.
    */
   private decodeWiredCall(
     wire: PauWire,
     controller: Address,
     data: Hex,
     value: bigint | null,
-    position: string
+    location: string
   ): DecodedFunction {
     // The Controller forwards msg.data[4:] verbatim under the delegate
-    // selector. Rebuilding exactly those bytes is what makes the decode — and
-    // the re-encode check below — describe what the facet receives.
+    // selector. Rebuilding exactly those bytes is what makes the decode, and
+    // the re-encode check below, describe what the facet receives.
     const delegateData = `${wire.delegateSelector}${data.slice(10)}` as Hex
 
-    const warnings: string[] = []
     let args: readonly unknown[] = []
     let decodeFailed: string | null = null
 
@@ -477,51 +489,51 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
       const decoded = decodeFunctionData({ abi: [wire.abi], data: delegateData })
       args = (decoded.args ?? []) as readonly unknown[]
     } catch (error) {
-      decodeFailed = error instanceof Error ? error.message : String(error)
+      // viem's shortMessage is one sentence. Its full message carries the
+      // ABI and the calldata again, which the details already hold.
+      decodeFailed =
+        error instanceof Error
+          ? ((error as Error & { shortMessage?: string }).shortMessage ?? error.message).replace(/\.+$/, '')
+          : String(error)
     }
 
-    // The context — Controller, both selectors, facet, integration — is carried
-    // by the explanation bullets below, and the parameter rows hold the decoded
-    // ARGUMENTS only. Putting both in both places printed every call twice
-    // inside its own card.
-    const context =
-      `  • Controller — ${controller}\n` +
-      `  • Call selector (sent) — ${wire.callSelector}\n` +
-      `  • Delegate selector (executed) — ${wire.delegateSelector}\n` +
-      `  • Facet — ${wire.facet}` +
-      (wire.facetName ? ` (${wire.facetName})` : '') +
-      `\n` +
-      `  • Integration id — ${wire.integrationId}` +
-      (wire.integrationLabel ? ` (${wire.integrationLabel})` : '') +
-      `\n` +
-      valueBullet(value)
-
-    const parameters: DecodedFunction['parameters'] = []
+    // What a signer does not act on: how the Controller routes the call.
+    const eth = ethValue(value)
+    const detailRows: Row[] = [
+      ...(wire.facetName ? [{ label: 'Facet', value: wire.facetName }] : []),
+      { label: 'Facet address', value: wire.facet },
+      { label: 'Call selector (sent)', value: wire.callSelector },
+      { label: 'Delegate selector (executed)', value: wire.delegateSelector },
+      {
+        label: 'Integration id',
+        value: `${wire.integrationId}${wire.integrationLabel ? ` (${wire.integrationLabel})` : ''}`,
+      },
+      ...eth.detailRows,
+    ]
 
     if (decodeFailed) {
-      return {
-        name: wire.abi.name,
+      return withExplanation({
+        name: 'not decoded',
         signature: wire.signature,
-        parameters,
+        parameters: [],
         target: controller,
         rawCalldata: data,
-        explanation:
-          `${position} resolves to ${wire.signature} on facet ${wire.facet}, but the ` +
-          `forwarded arguments could not be decoded against that function: ${decodeFailed}\n\n` +
-          context,
+        location,
+        title: `Not decoded. The arguments do not decode as ${wire.signature}.`,
+        rows: eth.rows,
+        detailRows,
+        explanation: '',
         warnings: [
-          `⚠️ ${position} could not be decoded against ${wire.signature}: ${decodeFailed}. ` +
-            `Verify the raw calldata by hand before signing.`,
+          `⚠️ The arguments do not decode as ${wire.signature}: ${decodeFailed}. Verify the raw ` +
+            `calldata by hand before signing.`,
         ],
         riskLevel: 'high',
-      }
+      })
     }
 
     const key = `${wire.facetName}.${wire.signature}`
     const inputs = wire.abi.inputs ?? []
-    // Parameters whose value is a token amount this build cannot scale. Named
-    // once, in one line, rather than by repeating the argument list.
-    const scaleNotes: string[] = []
+    const parameters: DecodedFunction['parameters'] = []
 
     for (let i = 0; i < inputs.length; i++) {
       const input = inputs[i]
@@ -530,13 +542,8 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
       const raw = args[i]
 
       if (PAU_MAX_SLIPPAGE_FUNCTIONS.has(key) && i === 1) {
-        const reading = describeMaxSlippage(raw as bigint)
-        parameters.push({
-          name,
-          type: input.type,
-          value: `${reading.value} — ${reading.meaning}`,
-        })
-        if (reading.warning) warnings.push(`⚠️ ${position}: ${reading.warning.slice(2).trim()}`)
+        const reading = describeMaxSlippage(raw as bigint, PAU_MAX_SLIPPAGE_ZERO_REVERTS[key] ?? '')
+        parameters.push({ name, type: input.type, value: reading.row })
         continue
       }
 
@@ -545,60 +552,61 @@ export class PAUAdministeredAgentDecoder implements CustomDecoder {
         // A bare integer keeps the UI's decimals picker live, which is what a
         // signer needs where the scale is undetermined. A scaled string is only
         // emitted where the facet source pins the denomination.
-        parameters.push({
-          name,
-          type: input.type,
-          value: reading.scaled ?? raw,
-        })
-        if (reading.note) scaleNotes.push(`${name} ${reading.note}`)
+        parameters.push({ name, type: input.type, value: reading.scaled ?? raw })
         continue
       }
 
       parameters.push({ name, type: input.type, value: renderValue(input, raw) })
     }
 
+    // The call selector of getDomainParameters on the same facet, for a CCTP
+    // transfer, so a signer can read the recipient before signing.
+    let domainParametersSelector: string | null = null
+    if (key === PAU_CCTP_TRANSFER_FUNCTION) {
+      const table = findPauControllerTable(this.tables, controller)
+      domainParametersSelector =
+        table?.wires.find(
+          candidate =>
+            candidate.facet.toLowerCase() === wire.facet.toLowerCase() &&
+            candidate.signature === PAU_CCTP_DOMAIN_PARAMETERS_SIGNATURE
+        )?.callSelector ?? null
+    }
+
+    const described = describeWiredCall(this.network, wire, args, domainParametersSelector)
+    detailRows.push(...described.detailRows)
+    const warnings = [...described.warnings]
+
     // Re-encode against the bytes the facet receives. The selector swap is the
     // Controller's own behaviour, so proving the decoded arguments reproduce
     // `delegateData` proves they reproduce the signed calldata past its first
     // four bytes, which are shown separately and in full.
     const reencode = checkReencode([wire.abi], wire.abi.name, args, delegateData)
-    if (reencode.status !== 'exact') {
-      warnings.push(...reencode.warnings.map(warning => `${position}: ${warning}`))
-    }
+    if (reencode.status !== 'exact') warnings.push(...reencode.warnings)
 
-    const note = PAU_FUNCTION_NOTES[key]
-
-    // setMaxExchangeRate stores one derived rate, not its two arguments. State
-    // it in full so a signer can compare it with getMaxExchangeRate.
-    const exchangeRate = PAU_MAX_EXCHANGE_RATE_FUNCTIONS.has(key)
-      ? describeMaxExchangeRate(args[1] as bigint, args[2] as bigint)
-      : null
-    if (exchangeRate?.warning) warnings.push(`⚠️ ${position}: ${exchangeRate.warning}`)
-
-    return {
+    return withExplanation({
       name: wire.abi.name,
       signature: wire.signature,
       parameters,
       target: controller,
       rawCalldata: data,
+      location,
       // Trailing bytes inside the forwarded call. The outer call re-encodes
       // exactly in that case, so only this call can carry the signal.
       ...(reencode.status === 'trailing' ? { trailingCalldata: reencode.trailing } : {}),
-      explanation:
-        context +
-        (note ? `\n${note}\n` : '') +
-        (exchangeRate ? `\n${exchangeRate.stored}\n` : '') +
-        (scaleNotes.length > 0
-          ? `\n${scaleNotes.map(note => `${note}.`).join(' ')}\n`
-          : ''),
+      title: described.title,
+      rows: [...described.rows, ...eth.rows],
+      detailRows,
+      explanation: '',
       warnings,
       riskLevel:
         reencode.status === 'mismatch' || reencode.status === 'unverifiable'
           ? 'high'
-          : isStateChanging(wire)
+          : // Bytes after the arguments are a finding at least medium, as on the
+            // outer call, so a view with trailing bytes still counts.
+            reencode.status === 'trailing' || isStateChanging(wire)
             ? 'medium'
             : 'low',
-    }
+    })
   }
 }
 
@@ -610,21 +618,519 @@ export function createPauAgentDecoders(
 }
 
 /**
- * The ETH bullet for a call's context block.
+ * The ETH a Controller call sends, as a row or a detail row.
  *
- * Always present. A batch that forwards value is unusual for PAU, and a signer
- * has to be able to see the zero as easily as the non-zero.
+ * A non-zero value is a row: PAU allocator calls normally send 0 ETH, and a
+ * signer checks the amount. A zero value goes in the details.
  *
  * `null` is `AdministeredAgent.call`, which forwards `msg.value`. That amount
  * is the value of the call to the agent, shown on the transaction, and is not
  * in this calldata. A number here would be a guess.
  */
-function valueBullet(value: bigint | null): string {
-  const amount =
-    value === null
-      ? 'the value sent to the AdministeredAgent, which call forwards in full'
-      : `${value.toString()} wei`
-  return `  • ETH value — ${amount}\n`
+function ethValue(value: bigint | null): { rows: Row[]; detailRows: Row[] } {
+  if (value === null) {
+    return {
+      rows: [],
+      detailRows: [
+        {
+          label: 'ETH value',
+          value:
+            'AdministeredAgent.call forwards the ETH value of the call to the agent in full. ' +
+            'The calldata does not carry the amount.',
+        },
+      ],
+    }
+  }
+  if (value === 0n) return { rows: [], detailRows: [{ label: 'ETH value', value: '0 wei' }] }
+  return { rows: [{ label: 'ETH sent', value: `${value.toString()} wei` }], detailRows: [] }
+}
+
+/**
+ * Set a node's explanation to the plain text of its title and rows. The
+ * renderers show the title and rows. The explanation serves a renderer that
+ * shows only text.
+ */
+function withExplanation(fn: DecodedFunction): DecodedFunction {
+  fn.explanation = [
+    fn.title ?? fn.name,
+    ...(fn.rows ?? []).map(row => `${row.label}: ${row.value}`),
+    ...(fn.detailRows ?? []).map(row => `${row.label}: ${row.value}`),
+  ].join('\n')
+  return fn
+}
+
+/** A unix timestamp with its UTC date, or the raw integer when it is out of range. */
+function timestamp(value: bigint): string {
+  const ms = Number(value) * 1000
+  if (!Number.isFinite(ms) || ms > 8.64e15) return `${value.toString()} (unix time)`
+  return `${value.toString()} (${new Date(ms).toISOString()})`
+}
+
+/** A raw integer amount with its unit word, singular for 1. */
+function rawUnits(value: unknown): string {
+  return `${String(value)} raw unit${String(value) === '1' ? '' : 's'}`
+}
+
+/**
+ * The title, rows and warnings of one Controller call, from its decoded
+ * arguments.
+ *
+ * One builder per state-changing facet function in the frozen tables. Each
+ * builder states the facts the facet source fixes, with the source lines in a
+ * comment. Amounts use readable units where `readPauAmount` scales them, and
+ * raw units with what they count otherwise. A title never carries a hex
+ * address: an address goes in a row, where the renderers show its
+ * address-book result. A function without a builder, such as a view, gets a
+ * generic title and one row per argument.
+ */
+function describeWiredCall(
+  network: string,
+  wire: PauWire,
+  args: readonly unknown[],
+  domainParametersSelector: string | null
+): { title: string; rows: Row[]; detailRows: Row[]; warnings: string[] } {
+  const key = `${wire.facetName}.${wire.signature}`
+  const rows: Row[] = []
+  // Facts a signer does not act on, such as the role a call requires. The
+  // renderers show them under the details.
+  const detailRows: Row[] = []
+  const warnings: string[] = []
+  const S = SUBJECT
+
+  /** The registry name of an address, or a pointer to the row that holds it. */
+  const named = (address: string, noun: string, row: string): string =>
+    contractName(address, network) ?? `${noun} in the ${row} row`
+  /** An amount in readable units where the facet source pins them, otherwise in raw units of `unit`. */
+  const amount = (i: number, unit: string): string => {
+    const raw = args[i] as bigint
+    return (
+      readPauAmount(network, wire.facetName, wire.signature, i, raw, args).readable ??
+      `${rawUnits(raw)} of ${unit}`
+    )
+  }
+  const address = (i: number): Address => args[i] as Address
+  const integer = (i: number): string => String(args[i])
+
+  /** setMaxSlippage on either facet: the title, the reading and its warning. */
+  const maxSlippage = (target: string, row: Row, scope: string): string => {
+    const reading = describeMaxSlippage(args[1] as bigint, PAU_MAX_SLIPPAGE_ZERO_REVERTS[key] ?? '')
+    rows.push(row, { label: 'Max slippage', value: reading.row })
+    rows.push({ label: 'Applies to', value: scope })
+    if (reading.warning) warnings.push(reading.warning)
+    return `${S} sets the max slippage of ${target} to ${reading.short}.`
+  }
+
+  const pool = () => named(address(0), 'the Uniswap v3 pool', 'Pool')
+  const poolRow = (): Row => ({ label: 'Pool', value: address(0) })
+  const vault = () => named(address(0), 'the ERC-4626 vault', 'Vault')
+  const vaultRow = (): Row => ({ label: 'Vault', value: address(0) })
+
+  switch (key) {
+    // USDSFacet. The token is USDSFacet.usds(). See PAU_AMOUNT_DENOMINATION.
+    case 'USDSFacet.mint(uint256)':
+      return { title: `${S} mints ${amount(0, 'USDS')}.`, rows, detailRows, warnings }
+    case 'USDSFacet.burn(uint256)':
+      return { title: `${S} burns ${amount(0, 'USDS')}.`, rows, detailRows, warnings }
+    case 'USDSFacet.setVault(address)':
+      rows.push({ label: 'Vault', value: address(0) })
+      return {
+        title: `${S} sets the USDS vault to ${named(address(0), 'the address', 'Vault')}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+
+    // PSMFacet. Both arguments are the USDC leg. PSMFacet.sol line 102 and
+    // IPSMFacet.sol line 42: swapUSDSToUSDC takes the USDC to receive, and the
+    // USDS spent is exactly usdcAmount * 1e12. See describePsmUsdsSpent.
+    case 'PSMFacet.swapUSDCToUSDS(uint256)':
+      return {
+        title: `${S} swaps ${amount(0, 'USDC')} for USDS through the Peg Stability Module (PSM).`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'PSMFacet.swapUSDSToUSDC(uint256)':
+      rows.push({ label: 'USDS spent', value: describePsmUsdsSpent(network, args[0] as bigint) })
+      return {
+        title: `${S} swaps USDS for ${amount(0, 'USDC')} through the Peg Stability Module (PSM).`,
+        rows,
+        detailRows,
+        warnings,
+      }
+
+    // BasinFacet. Amounts count units of `asset`, parameter 1. Parameter 0 is
+    // the Basin.
+    case 'BasinFacet.deposit(address,address,uint256,uint256)':
+      rows.push(
+        { label: 'Basin', value: address(0) },
+        { label: 'Asset', value: address(1) },
+        { label: 'Minimum shares out', value: `${rawUnits(args[3])} of Basin shares, not tokens` }
+      )
+      return {
+        title:
+          `${S} deposits ${amount(2, 'the asset in the Asset row')} into ` +
+          `${named(address(0), 'the Basin', 'Basin')}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'BasinFacet.withdraw(address,address,uint256,uint256)':
+      rows.push(
+        { label: 'Basin', value: address(0) },
+        { label: 'Asset', value: address(1) },
+        { label: 'Minimum conversion rate', value: integer(3) }
+      )
+      return {
+        title:
+          `${S} withdraws at most ${amount(2, 'the asset in the Asset row')} from ` +
+          `${named(address(0), 'the Basin', 'Basin')}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+
+    // UniswapV3Facet. swap amountIn counts units of tokenIn, which the call
+    // names (UniswapV3Facet.sol lines 322-338), so it is scaled when tokenIn
+    // is in the registry. Other amounts count the pool's own tokens, which
+    // the calldata does not name, so they are not scaled.
+    case 'UniswapV3Facet.swap(address,address,uint256,uint256,uint24)': {
+      rows.push(
+        poolRow(),
+        { label: 'Token in', value: address(1) },
+        { label: 'Minimum out', value: `${rawUnits(args[3])} of the token received` },
+        // UniswapV3Facet.sol lines 571 and 613-633: the swap price limit is
+        // the TWAP tick plus or minus tickDelta.
+        {
+          label: 'Tick delta',
+          value: `${integer(4)}. The swap price may move at most this many ticks from the time-weighted average price (TWAP).`,
+        }
+      )
+      return {
+        title: `${S} swaps ${amount(2, 'the token in the Token in row')} through ${pool()}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    }
+    case 'UniswapV3Facet.addLiquidity(address,uint256,(int24,int24),(uint256,uint256),(uint256,uint256),uint256)': {
+      const ticks = args[2] as { lower: number; upper: number }
+      const target = args[3] as { amount0: bigint; amount1: bigint }
+      const min = args[4] as { amount0: bigint; amount1: bigint }
+      rows.push(
+        poolRow(),
+        // UniswapV3Facet.sol line 372: tokenId 0 mints a new position.
+        {
+          label: 'Position',
+          value: args[1] === 0n ? '0. The call mints a new position.' : integer(1),
+        },
+        { label: 'Ticks', value: `lower ${ticks.lower}, upper ${ticks.upper}` },
+        {
+          label: 'Target amounts',
+          value: `amount0 ${target.amount0}, amount1 ${target.amount1}, in raw units of the pool tokens`,
+        },
+        {
+          label: 'Minimum amounts',
+          value: `amount0 ${min.amount0}, amount1 ${min.amount1}, in raw units of the pool tokens`,
+        },
+        { label: 'Deadline', value: timestamp(args[5] as bigint) }
+      )
+      return { title: `${S} adds liquidity to ${pool()}.`, rows, detailRows, warnings }
+    }
+    case 'UniswapV3Facet.removeLiquidity(address,uint256,uint128,(uint256,uint256),uint256)': {
+      const min = args[3] as { amount0: bigint; amount1: bigint }
+      rows.push(
+        poolRow(),
+        { label: 'Liquidity', value: `${integer(2)} Uniswap v3 liquidity units, not tokens` },
+        {
+          label: 'Minimum amounts',
+          value: `amount0 ${min.amount0}, amount1 ${min.amount1}, in raw units of the pool tokens`,
+        },
+        { label: 'Deadline', value: timestamp(args[4] as bigint) }
+      )
+      return {
+        title: `${S} removes liquidity from position ${integer(1)} in ${pool()}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    }
+    case 'UniswapV3Facet.setMaxSlippage(address,uint256)':
+      return {
+        title: maxSlippage(
+          pool(),
+          poolRow(),
+          'addLiquidity and removeLiquidity in this pool. Not swaps.'
+        ),
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'UniswapV3Facet.setMaxTickDelta(address,uint24)':
+      rows.push(poolRow(), {
+        label: 'Meaning',
+        value:
+          'The value caps how far the pool price may sit from its time-weighted average price ' +
+          '(TWAP) for a swap.',
+      })
+      return {
+        title: `${S} sets the max tick delta of ${pool()} to ${integer(1)} ticks.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'UniswapV3Facet.setTWAPSecondsAgo(address,uint32)':
+      rows.push(poolRow())
+      return {
+        title:
+          `${S} sets the time-weighted average price (TWAP) lookback window of ${pool()} to ` +
+          `${integer(1)} seconds.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'UniswapV3Facet.setLiquidityLowerTickBound(address,int24)':
+    case 'UniswapV3Facet.setLiquidityUpperTickBound(address,int24)': {
+      const side = key.includes('Lower') ? 'lower' : 'upper'
+      rows.push(poolRow())
+      return {
+        title: `${S} sets the ${side} tick bound for liquidity in ${pool()} to tick ${integer(1)}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    }
+
+    // AaveFacet. Amounts count units of the underlying token of the aToken
+    // named in the call, read at execution (IAaveFacet.sol lines 44 and 58,
+    // AaveFacet.sol lines 106-118 and 141-148). The calldata does not name it.
+    case 'AaveFacet.deposit(address,uint256)':
+      rows.push({ label: 'aToken', value: address(0) })
+      return {
+        title: `${S} deposits ${rawUnits(args[1])} of the underlying token of the aToken in the aToken row into Aave.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'AaveFacet.withdraw(address,uint256)':
+      rows.push({ label: 'aToken', value: address(0) })
+      return {
+        title: `${S} withdraws ${rawUnits(args[1])} of the underlying token of the aToken in the aToken row from Aave.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'AaveFacet.setMaxSlippage(address,uint256)':
+      return {
+        title: maxSlippage(
+          named(address(0), 'the aToken', 'aToken'),
+          { label: 'aToken', value: address(0) },
+          'deposit into this aToken.'
+        ),
+        rows,
+        detailRows,
+        warnings,
+      }
+
+    // ERC4626Facet.sol lines 96-187. Parameter 0, `token`, is the vault, not
+    // the asset. The asset is token.asset(), read at execution (lines 104,
+    // 140, 172), so asset amounts are not scaled. Share amounts count units of
+    // the vault's own token.
+    case 'ERC4626Facet.deposit(address,uint256,uint256)':
+      rows.push(vaultRow(), {
+        label: 'Minimum shares out',
+        value: amount(2, 'the shares of the vault in the Vault row'),
+      })
+      return {
+        title: `${S} deposits ${rawUnits(args[1])} of the vault asset into ${vault()}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'ERC4626Facet.withdraw(address,uint256,uint256)':
+      rows.push(vaultRow(), {
+        label: 'Maximum shares in',
+        value: amount(2, 'the shares of the vault in the Vault row'),
+      })
+      return {
+        title: `${S} withdraws ${rawUnits(args[1])} of the vault asset from ${vault()}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'ERC4626Facet.redeem(address,uint256,uint256)': {
+      rows.push(vaultRow(), {
+        label: 'Minimum assets out',
+        value: `${rawUnits(args[2])} of the vault asset`,
+      })
+      // A vault in the registry scales its shares, and the symbol names the
+      // vault. Otherwise the title names the vault.
+      const shares = readPauAmount(network, wire.facetName, wire.signature, 1, args[1] as bigint, args)
+      return {
+        title: shares.readable
+          ? `${S} redeems ${shares.readable}.`
+          : `${S} redeems ${rawUnits(args[1])} of shares of ${vault()}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    }
+    // ERC4626Facet.sol lines 76-89 (onlyRole(DEFAULT_ADMIN_ROLE)) and 120-123
+    // (the check in deposit). withdraw and redeem do not read the rate.
+    case 'ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)': {
+      const shares = args[1] as bigint
+      const maxExpectedAssets = args[2] as bigint
+      const reading = describeMaxExchangeRate(shares, maxExpectedAssets)
+      if (reading.warning) warnings.push(reading.warning)
+      rows.push(
+        vaultRow(),
+        // The stored rate is a row only where the call stores 0 or reverts.
+        // Otherwise the title states the rate.
+        ...(reading.rate === undefined ? [{ label: 'Stored rate', value: reading.stored }] : []),
+        { label: 'Shares', value: amount(1, 'the shares of the vault in the Vault row') },
+        { label: 'Max expected assets', value: `${rawUnits(maxExpectedAssets)} of the vault asset` },
+        {
+          label: 'Effect',
+          value:
+            'The call does not move funds. The rate caps the assets per share that a deposit into ' +
+            'this vault may pay. The rate does not bound withdraw or redeem.',
+        }
+      )
+      detailRows.push({ label: 'Role', value: 'The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.' })
+      const title =
+        reading.rate !== undefined
+          ? `${S} sets the max exchange rate of ${vault()} to ${reading.rate}.`
+          : maxExpectedAssets === 0n
+            ? `${S} sets the max exchange rate of ${vault()} to 0.`
+            : `The call to set the max exchange rate of ${vault()} reverts.`
+      return { title, rows, detailRows, warnings }
+    }
+
+    // TransferAssetFacet.sol lines 44-47: the proxy calls
+    // asset.transfer(destination, amount).
+    case 'TransferAssetFacet.transfer(address,address,uint256)':
+      rows.push({ label: 'Asset', value: address(0) }, { label: 'Destination', value: address(1) })
+      return {
+        title:
+          `${S} sends ${amount(2, 'the asset in the Asset row')} from the ALMProxy to ` +
+          `${named(address(1), 'the address', 'Destination')}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+
+    // CCTPFacet.sol lines 138-175. ICCTPFacet.sol line 78: the domain is a
+    // CCTP domain identifier, named from Circle's list in CCTP_DOMAIN_NAMES.
+    // See describeCctpTransfer for the fee cap and the recipient.
+    case 'CCTPFacet.transfer(uint256,uint32,uint64)': {
+      const domain = describeCctpDomain(args[1] as number)
+      const cctp = describeCctpTransfer(network, args)
+      rows.push(
+        { label: 'Destination domain', value: domain.row },
+        { label: 'Recipient', value: cctp.recipient },
+        ...(domainParametersSelector
+          ? [{ label: 'Read selector', value: `${domainParametersSelector} (getDomainParameters)` }]
+          : []),
+        { label: 'Fees', value: cctp.fees }
+      )
+      return {
+        title:
+          `${S} burns ${amount(0, 'USDC')} from the ALMProxy through the Cross-Chain Transfer ` +
+          `Protocol (CCTP) to ${domain.phrase}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    }
+    // CCTPFacet.sol lines 108-131 (onlyRole(DEFAULT_ADMIN_ROLE) at line 117).
+    // The storage write at lines 124-128 replaces the previous parameters.
+    // ICCTPFacet.sol lines 18-22 and 61-67: recipient is a bytes32-encoded
+    // address stored as mintRecipient, and fee cap rates are in basis points.
+    case 'CCTPFacet.setDomainParameters(uint32,bytes32,uint32,uint32)': {
+      const domain = describeCctpDomain(args[0] as number)
+      const recipient = args[1] as Hex
+      const param = PAU_BYTES32_ADDRESS_PARAMS[key]
+      const mintRecipient = param ? bytes32LowAddress(recipient) : null
+      // The address in the low 20 bytes is a row when the high 12 bytes are
+      // zero. Otherwise the full bytes32 is the row.
+      rows.push(
+        mintRecipient
+          ? { label: `Mint recipient on ${domain.short}`, value: mintRecipient }
+          : { label: 'Recipient (bytes32)', value: recipient },
+        { label: 'Fee cap rate bounds', value: `${integer(2)} to ${integer(3)} basis points` },
+        {
+          label: 'Effect',
+          value:
+            `The call does not move funds. Later transfers to ${domain.phrase} mint to this ` +
+            `recipient until another setDomainParameters for ${domain.phrase} replaces it.`,
+        }
+      )
+      detailRows.push({ label: 'Role', value: 'The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.' })
+      return {
+        title:
+          `${S} sets the Cross-Chain Transfer Protocol (CCTP) mint recipient and fee cap rate ` +
+          `bounds for ${domain.phrase}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    }
+
+    // NFATPrimeFacet. Every amount counts units of facility.gem(), read at
+    // execution (NFATPrimeFacet.sol lines 58, 85, 108). subscribe: line 64,
+    // the ALMProxy calls facility.subscribe(amount, data). INFATPrimeFacet.sol
+    // line 59: data is an arbitrary payload, shown in full.
+    case 'NFATPrimeFacet.subscribe(address,uint256,bytes)': {
+      const data = String(args[2])
+      rows.push(
+        { label: 'Facility', value: address(0) },
+        { label: 'Data passed to the facility', value: data === '0x' ? 'empty' : data }
+      )
+      return {
+        title:
+          `${S} subscribes ${rawUnits(args[1])} of the facility gem token from the ALMProxy to ` +
+          `${named(address(0), 'the facility', 'Facility')}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    }
+    case 'NFATPrimeFacet.withdraw(address,uint256)':
+      rows.push({ label: 'Facility', value: address(0) })
+      return {
+        title:
+          `${S} withdraws ${rawUnits(args[1])} of the facility gem token from ` +
+          `${named(address(0), 'the facility', 'Facility')}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+    case 'NFATPrimeFacet.collect(address,uint256,uint256)':
+      rows.push({ label: 'Facility', value: address(0) })
+      return {
+        title:
+          `${S} collects ${rawUnits(args[2])} of the facility gem token from NFAT position ` +
+          `${integer(1)}.`,
+        rows,
+        detailRows,
+        warnings,
+      }
+  }
+
+  // Any other function, such as a view: the function name and each argument.
+  const inputs = wire.abi.inputs ?? []
+  inputs.forEach((input, i) => {
+    const raw = args[i]
+    let value: string
+    if (typeof raw === 'bigint' && /^uint\d*$/.test(input.type)) {
+      const reading = readPauAmount(network, wire.facetName, wire.signature, i, raw, args)
+      value = reading.scaled ?? (reading.note ? `${raw}. The value ${reading.note}.` : raw.toString())
+    } else {
+      value = String(renderValue(input, raw))
+    }
+    rows.push({ label: input.name || `arg${i}`, value })
+  })
+  return { title: `${S} calls the ${wire.abi.name} function.`, rows, detailRows, warnings }
 }
 
 /** The full 4-byte selector of a call, or `0x` when there is none. */

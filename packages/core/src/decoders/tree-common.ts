@@ -20,6 +20,7 @@ import type { DecodedFunction } from './types.js'
 import { checkReencode } from './sky-common.js'
 import { CONTRACTS_BY_NETWORK } from '../contracts/index.js'
 import { ZERO_ADDRESS } from '../security/constants.js'
+import { isPauFrozenTableCaveat } from './pau-common.js'
 
 export { ZERO_ADDRESS }
 
@@ -236,11 +237,17 @@ const SUMMARY_PREFIXES = ['⚠️ High-risk entries below:', '⚠️ Entries wit
 
 /**
  * Whether a node carries a finding of its own: a warning, other than a tree
- * summary, or bytes after its decoded arguments. A risk level without one of
- * these is not a finding.
+ * summary or the PAU frozen-table note, or bytes after its decoded arguments.
+ * A risk level without one of these is not a finding.
+ *
+ * The PAU frozen-table note states where the function names come from. It is
+ * not a finding. The web UI hides it once its live check passes, and the CLI
+ * prints it as a plain note.
  */
 export function hasOwnFinding(node: DecodedFunction): boolean {
-  const own = (node.warnings ?? []).filter(w => !SUMMARY_PREFIXES.some(prefix => w.startsWith(prefix)))
+  const own = (node.warnings ?? []).filter(
+    w => !SUMMARY_PREFIXES.some(prefix => w.startsWith(prefix)) && !isPauFrozenTableCaveat(w)
+  )
   return own.length > 0 || node.trailingCalldata !== undefined
 }
 

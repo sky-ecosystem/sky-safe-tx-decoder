@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **The PAU decoder covers the CCTP, TransferAsset and NFAT prime facets on Controller `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38`.** The dispatch table is regenerated at block 26644079. It adds 20 call selectors from three integrations: `CCTP_FACET` on CCTPFacet `0xADf62692340e46EF90336f2e75ce3b37f1148873` (10), wired at block 26478415, and `TRANSFER_ASSET_FACET` on TransferAssetFacet `0x4DA7608C331b8f135df5b985018933780eCd089D` (3) and `NFAT_PRIME_FACET` on NFATPrimeFacet `0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8` (7), wired at block 26594622. No existing entry changed. This resolves the drift reported in issues #19 and #23.
+  - TransferAssetFacet `transfer` scales `amount` by the token in `asset` when that token is in the token registry.
+  - CCTPFacet `transfer` scales `amount` as USDC and names the destination from Circle's CCTP domain list (https://developers.circle.com/cctp/supported-domains), for example "to Base (CCTP domain 6)". A domain not on the list shows as "CCTP domain N". It states the fee cap for the whole transfer, for example "That is at most 500 USDC for this transfer." The mint recipient is not in the call. A Recipient row tells the signer to read it with `getDomainParameters(6)` on the PAU Controller before signing, and a Read selector row holds that call selector.
+  - CCTPFacet `setDomainParameters` names the domain the same way. When the high 12 bytes of `recipient` are zero, a "Mint recipient on Base" row shows the address in the low 20 bytes. Otherwise a row shows the bytes32 in full. An Effect row states that the call does not move funds. A Role row under the details names `DEFAULT_ADMIN_ROLE`.
+  - NFATPrimeFacet `subscribe`, `withdraw` and `collect` state that each amount counts units of the facility gem token. `subscribe` shows every byte of its `data` payload in a "Data passed to the facility" row, or "empty". It does not decode the payload.
+  - The other 14 new selectors are views and pure functions. They decode from the table with no special rendering.
+  - The home page PAU card lists the three facets.
+
+### Changed
+
+- **PAU decodings show in plain sentences, in the format of the call-tree decodings.** Each Controller call has a short label such as "Call 2" and one sentence built from its decoded arguments, for example "The PAU Controller sends 250,000 USDC from the ALMProxy to the address in the Destination row." A sentence does not carry a hex address. Each address is in full in a labeled row with its address-book result. The facet, both selectors, the integration id and a zero ETH value are under Details, with the signature, the raw parameters and the raw calldata. The facts of the former function notes are in the sentence or in rows, as short sentences. Reference: `packages/core/src/decoders/PAU.md`, Rendering rules.
+  - A Controller call keeps its own warnings. The batch does not repeat them, so a finding counts once in the verdict. The batch takes the highest risk of its calls.
+  - A call the tool cannot name shows "Not decoded", with the reason and the `getDispatch` read in its warning.
+  - The web UI shows the PAU dispatch check above the card. The check covers the transaction's own call, each MultiSend entry, and each PAU call of an embedded Safe transaction, one level deep. It makes one `getDispatches` call per Controller for the whole transaction. A verified check does not show a banner. A mismatch withholds the decoding of that call, as before. The review summary counts a withheld decoding as one high entry. When the check is unavailable, a banner shows the frozen-table note. Its Details show the Controller, the frozen block and each call selector as rows.
+  - Every PAU decoding carries the frozen-table note: "Function names are from the PAU routing table as of 16 Dec 2026." The date is the table date of the Controller. The CLI prints the note under the batch sentence, as a plain note. The web UI shows it on a card that the check does not cover. The verdict does not count it.
+  - PSMFacet `swapUSDSToUSDC` states the USDS spent as an amount, for example "1,000,000 USDS". It is exactly `usdcAmount * 1e12`: the facet buys through the PSM with `buyGemNoFee`, and the PSM conversion factor is immutable.
+  - A max slippage of 0 states which Controller operations revert: deposits for Aave, `addLiquidity` and `removeLiquidity` for Uniswap v3. An Applies to row states the scope of the setting.
+  - `setMaxExchangeRate` states the stored rate in the title. A Stored rate row appears only when the call stores 0 or reverts. Its Role row is under the details.
+  - The `getDispatches` call of the PAU dispatch check has a time limit of 10 seconds. When the RPC endpoint does not answer in that time, the check is unavailable and the banner shows the frozen-table note.
+
+### Fixed
+
+- **The CLI printed a repeated heading, a misplaced prefix and unneeded ratings around a decoding without plain sentences.** It printed the "Custom Decoder Analysis" heading twice for a MultiSend entry. It put the `[n]` prefix on the first line of a multi-line explanation only. It printed "Risk: medium" or "Risk: low" on a call without a finding. The CLI now prints the heading once and prefixes every line. It prints a rating only on a call with a warning or a failed check, or on a batch with such a call inside, as the call-tree view does.
+- **Every PAU transaction showed one warning that was not a finding.** The web UI read "1 warning below" and showed no warning, because it hides the PAU frozen-table note after its live check passes. The CLI read "1 warning above" for that note alone. The verdict does not count the note now. The CLI prints it as a plain note, without the warning icon.
+
 ## [0.7.0] — 2026-12-11
 
 Transactions come from the Safe Queue Service and decodings from the Safe Decoder Service, with optional Safe API key support. New decoders show Morpho Bundler3 bundles, 1inch limit-order fills, the USDS PSM wrapper and MCD Jug as a call tree in plain sentences. The token list adds WBTC, cbBTC, PYUSD, GHO, USDe, sUSDe, MKR and sDAI.
