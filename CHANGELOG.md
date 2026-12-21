@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.7.2] — 2026-12-21
+
+SPBEAM, the stUSDS rate setter and the PAS Configurator decode in plain language. A PAS controller action to a PAU Controller decodes its inner call. Malformed calldata withholds the decoding, and a safeTxHash that differs from the Safe API leads the review.
 
 ### Changed
 
