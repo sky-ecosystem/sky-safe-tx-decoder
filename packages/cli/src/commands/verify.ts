@@ -489,32 +489,27 @@ export function createVerifyCommand(): Command {
           const hashResult = calculateSafeTxHash(client.getChainId(), safeAddress as Address, txData, version);
 
           // A -f file may not carry a safeTxHash. Then there is nothing to
-          // compare with: print the computed hashes and say so.
-          if (!tx.safeTxHash) {
-            console.log(`\nSafe Version: ${version}`);
-            console.log(`Domain Hash: ${hashResult.domainHash}`);
-            console.log(`Message Hash: ${hashResult.messageHash}`);
-            console.log(`safeTxHash (Calculated): ${chalk.green(hashResult.safeTxHash)}`);
-            console.log(
-              chalk.yellow(
-                '  The file does not carry a safeTxHash to compare with. Compare the calculated safeTxHash with your hardware wallet.'
-              )
-            );
+          // compare with, and the signer compares with Safe's Hashes tab.
+          const expectedHash = tx.safeTxHash ? (tx.safeTxHash as Hex) : null;
+          const isValid = expectedHash !== null && verifySafeTxHash(hashResult.safeTxHash, expectedHash);
+
+          printHashVerification({
+            network: client.getNetworkName(),
+            chainId: client.getChainId(),
+            safeAddress,
+            version,
+            domainHash: hashResult.domainHash,
+            messageHash: hashResult.messageHash,
+            calculatedHash: hashResult.safeTxHash,
+            expected: expectedHash
+              ? { hash: expectedHash, source: options.file ? 'file' : 'api', isValid }
+              : null,
+          });
+
+          if (!expectedHash) {
             console.log();
             return;
           }
-
-          // Verify the calculated hash matches the API hash
-          const isValid = verifySafeTxHash(hashResult.safeTxHash, tx.safeTxHash as Hex);
-
-          printHashVerification(
-            hashResult.domainHash,
-            hashResult.messageHash,
-            hashResult.safeTxHash,
-            tx.safeTxHash as Hex,
-            isValid,
-            version
-          );
 
           if (options.nestedSafeAddress) {
             // The approved hash is the one computed here, never tx.safeTxHash
@@ -522,7 +517,9 @@ export function createVerifyCommand(): Command {
             // so an unverified hash must not be turned into an approval.
             if (!isValid) {
               console.log(
-                chalk.red('\n✗ Nested Safe hashes withheld: the parent safeTxHash does not match the API.')
+                chalk.red(
+                  `\n✗ Nested Safe hashes withheld: the parent safeTxHash does not match ${options.file ? 'the safeTxHash in the file' : 'the Safe API'}.`
+                )
               );
             } else {
               const nested = calculateNestedSafeTxHash({
@@ -534,7 +531,13 @@ export function createVerifyCommand(): Command {
                 parentSafeTxHash: hashResult.safeTxHash,
               });
 
-              printNestedSafeHashes(options.nestedSafeAddress, options.nestedSafeVersion!, nested);
+              printNestedSafeHashes({
+                network: client.getNetworkName(),
+                chainId: client.getChainId(),
+                nestedSafeAddress: options.nestedSafeAddress,
+                nestedSafeVersion: options.nestedSafeVersion!,
+                result: nested,
+              });
             }
           }
         } catch (error) {

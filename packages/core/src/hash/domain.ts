@@ -9,6 +9,18 @@ import { DOMAIN_SEPARATOR_TYPEHASH, DOMAIN_SEPARATOR_TYPEHASH_OLD } from './cons
 import { getVersion, isVersionLte } from './version.js';
 
 /**
+ * Whether the EIP-712 domain of a Safe at this version includes `chainId`.
+ *
+ * Safe multisig versions <= 1.2.0 use a legacy domain of `verifyingContract`
+ * only. Starting with version 1.3.0, the domain also includes `chainId`.
+ *
+ * @see https://github.com/safe-global/safe-smart-account/pull/264
+ */
+export function domainIncludesChainId(version: string): boolean {
+  return !isVersionLte(getVersion(version), '1.2.0');
+}
+
+/**
  * Calculate the EIP-712 domain hash for a Safe multisig.
  *
  * Safe multisig versions <= 1.2.0 use a legacy domain separator without chainId.
@@ -25,23 +37,21 @@ import { getVersion, isVersionLte } from './version.js';
  *
  * @example
  * // For Safe v1.3.0+ (with chainId)
- * calculateDomainHash(1, "0x...", "1.3.0")
+ * calculateDomainHash(1, "0xf65475e74C1Ed6d004d5240b06E3088724dFDA5d", "1.3.0")
  *
  * // For Safe v1.2.0 and older (without chainId)
- * calculateDomainHash(1, "0x...", "1.2.0")
+ * calculateDomainHash(1, "0xf65475e74C1Ed6d004d5240b06E3088724dFDA5d", "1.2.0")
  */
 export function calculateDomainHash(
   chainId: number,
   safeAddress: Address,
   version: string
 ): Hex {
-  const cleanVersion = getVersion(version);
-
   // Safe multisig versions <= 1.2.0 use a legacy (i.e. without `chainId`) `DOMAIN_SEPARATOR_TYPEHASH` value.
   // Starting with version 1.3.0, the `chainId` field was introduced.
   // Reference: safe_hashes.sh lines 590-595
   // See: https://github.com/safe-global/safe-smart-account/pull/264
-  if (isVersionLte(cleanVersion, '1.2.0')) {
+  if (!domainIncludesChainId(version)) {
     // Legacy encoding (without chainId): keccak256(abi.encode(typeHash, address))
     const encoded = encodeAbiParameters(
       [{ type: 'bytes32' }, { type: 'address' }],

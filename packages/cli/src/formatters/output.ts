@@ -15,6 +15,7 @@ import type {
   EmbeddedSafeTransactionReview,
 } from '@shield3/sky-safe-core';
 import {
+  domainIncludesChainId,
   findForwardedCalls,
   getAddressTag,
   hasOwnFinding,
@@ -539,48 +540,114 @@ export function printSafeTxHash(hash: string): void {
   console.log(chalk.green(hash));
 }
 
+const NETWORK_LABELS: Record<string, string> = {
+  ethereum: 'Ethereum Mainnet',
+  base: 'Base',
+  sepolia: 'Sepolia Testnet',
+};
+
 /**
- * Print hash calculation results and verification
- * Reference: bash script lines 480-485, 664-673
+ * The hashes of one Safe transaction in the order a hardware wallet shows
+ * them, with one note each: the Safe version, then under "Compare with your
+ * device:" the chain ID (only when the domain includes chainId, 1.3.0 and
+ * later), the verifying contract, the domain hash and the message hash, then
+ * the safeTxHash. The caller prints the safeTxHash's source on the next line.
  */
-export function printHashVerification(
-  domainHash: string,
-  messageHash: string,
-  calculatedHash: string,
-  apiHash: string,
-  isValid: boolean,
-  version: string
-): void {
+function printDeviceHashes({
+  network,
+  chainId,
+  safeAddress,
+  version,
+  domainHash,
+  messageHash,
+  safeTxHash,
+}: {
+  network: string;
+  chainId: number;
+  safeAddress: string;
+  version: string;
+  domainHash: string;
+  messageHash: string;
+  safeTxHash: string;
+}): void {
+  const withChainId = domainIncludesChainId(version);
+  let verifyingContract = safeAddress;
+  try {
+    verifyingContract = getAddress(safeAddress);
+  } catch {
+    // Not a 20-byte address: print it exactly as given.
+  }
+  const note = (text: string) => console.log(chalk.dim(`    ${text}`));
+
   console.log(`\n${chalk.dim('Safe Version')}: ${chalk.cyan(version)}`);
 
-  printHeader('Computed Hashes');
-
-  // Format hashes in Ledger-style (matching hardware wallet display)
-  console.log(chalk.dim('Domain Hash:'));
-  console.log(chalk.green(domainHash));
-
-  console.log(chalk.dim('\nMessage Hash:'));
-  console.log(chalk.green(messageHash));
-
-  console.log(chalk.dim('\nsafeTxHash (Calculated):'));
-  console.log(chalk.green(calculatedHash));
-
-  console.log(chalk.dim('\nsafeTxHash (API):'));
-  console.log(chalk.green(apiHash));
-
-  // Verification result
-  console.log();
-  if (isValid) {
-    console.log(chalk.bold.green('✓ HASH VERIFIED: Calculated hash matches API hash'));
-    console.log(chalk.dim('  Compare the safeTxHash with your hardware wallet, for example a Ledger. If the hashes differ, do not sign.'));
-  } else {
-    console.log(chalk.bold.red('✗ HASH MISMATCH: Calculated hash does NOT match API hash'));
-    console.log(chalk.red('  DO NOT SIGN THIS TRANSACTION!'));
-    console.log(chalk.yellow('  This indicates a potential issue with:'));
-    console.log(chalk.yellow('    - Transaction data from the API'));
-    console.log(chalk.yellow('    - Safe version mismatch'));
-    console.log(chalk.yellow('    - Hash calculation implementation'));
+  printHeader('Compare with your device:');
+  if (withChainId) {
+    console.log(`  Chain ID: ${chalk.green(chainId)} ${chalk.dim(`(${NETWORK_LABELS[network] ?? network})`)}`);
   }
+  console.log(`  Verifying contract: ${chalk.green(verifyingContract)}`);
+  note('The Safe address.');
+  console.log(`  Domain hash (on some devices): ${chalk.green(domainHash)}`);
+  note(withChainId ? 'Hash of the chain ID and the verifying contract.' : 'Hash of the verifying contract.');
+  console.log(`  Message hash: ${chalk.green(messageHash)}`);
+  note('Hash of the transaction fields.');
+
+  console.log(`\nsafeTxHash: ${chalk.green(safeTxHash)}`);
+  console.log(chalk.dim('  Hash of the domain hash and the message hash.'));
+}
+
+/**
+ * Print the hashes in the order a hardware wallet shows them, as the web UI
+ * does: the EIP-712 domain contents (chain ID and verifying contract), the
+ * domain hash, the message hash, then the safeTxHash.
+ *
+ * A device shows the first four. Some devices do not show the domain hash. A
+ * device does not show the safeTxHash. Its source is the Safe API, the file,
+ * or Safe's Hashes tab when neither carries one.
+ *
+ * The chain ID line is printed only when the Safe version's domain includes
+ * chainId (1.3.0 and later).
+ *
+ * Reference: bash script lines 480-485, 664-673
+ */
+export function printHashVerification({
+  network,
+  chainId,
+  safeAddress,
+  version,
+  domainHash,
+  messageHash,
+  calculatedHash,
+  expected,
+}: {
+  network: string;
+  chainId: number;
+  safeAddress: string;
+  version: string;
+  domainHash: string;
+  messageHash: string;
+  calculatedHash: string;
+  /**
+   * The safeTxHash to compare with and where it comes from, or null when
+   * there is none (a -f file without a safeTxHash).
+   */
+  expected: { hash: string; source: 'api' | 'file'; isValid: boolean } | null;
+}): void {
+  printDeviceHashes({ network, chainId, safeAddress, version, domainHash, messageHash, safeTxHash: calculatedHash });
+  if (!expected) {
+    console.log("  Compare with Safe's Hashes tab.");
+  } else {
+    const target = expected.source === 'api' ? 'the Safe API' : 'the safeTxHash in the file';
+    if (expected.isValid) {
+      console.log(chalk.bold.green(`  ✓ HASH VERIFIED: Matches ${target}.`));
+    } else {
+      console.log(chalk.bold.red(`  ✗ HASH MISMATCH: Does not match ${target}.`));
+      console.log(chalk.red(`  ${expected.source === 'api' ? 'safeTxHash from the Safe API' : 'safeTxHash in the file'}: ${expected.hash}`));
+      console.log(chalk.red('  Do not sign this transaction.'));
+    }
+  }
+
+  console.log(chalk.bold('\nIf any value differs, do not sign.'));
 }
 
 /**
@@ -590,11 +657,19 @@ export function printHashVerification(
  * executing `approveHash(bytes32)` on the parent. Its signers see the hashes of
  * that transaction, not the parent's.
  */
-export function printNestedSafeHashes(
-  nestedSafeAddress: string,
-  nestedSafeVersion: string,
-  result: NestedSafeHashResult
-): void {
+export function printNestedSafeHashes({
+  network,
+  chainId,
+  nestedSafeAddress,
+  nestedSafeVersion,
+  result,
+}: {
+  network: string;
+  chainId: number;
+  nestedSafeAddress: string;
+  nestedSafeVersion: string;
+  result: NestedSafeHashResult;
+}): void {
   console.log(chalk.bold('\n========================================'));
   console.log(chalk.bold('= Nested Safe Hashes                  ='));
   console.log(chalk.bold('========================================'));
@@ -619,18 +694,19 @@ export function printNestedSafeHashes(
   console.log(chalk.dim('\nNonce:'));
   console.log(chalk.green(String(result.transaction.nonce)));
 
-  printHeader('Computed Hashes');
+  console.log(chalk.dim("\nThe nested Safe's signers verify these hashes."));
+  printDeviceHashes({
+    network,
+    chainId,
+    safeAddress: nestedSafeAddress,
+    version: nestedSafeVersion,
+    domainHash: result.domainHash,
+    messageHash: result.messageHash,
+    safeTxHash: result.safeTxHash,
+  });
+  console.log("  Compare with Safe's Hashes tab.");
 
-  console.log(chalk.dim('Domain Hash:'));
-  console.log(chalk.green(result.domainHash));
-
-  console.log(chalk.dim('\nMessage Hash:'));
-  console.log(chalk.green(result.messageHash));
-
-  console.log(chalk.dim('\nsafeTxHash:'));
-  console.log(chalk.green(result.safeTxHash));
-
-  console.log(chalk.dim("\nThese are the hashes the nested Safe's signers verify."));
+  console.log(chalk.bold('\nIf any value differs, do not sign.'));
 }
 
 /**

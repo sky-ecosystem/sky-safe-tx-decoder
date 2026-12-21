@@ -20,7 +20,7 @@
  * only when neither source produced one, so the calculation stays possible.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   SafeApiClient,
   calculateNestedSafeTxHash,
@@ -32,7 +32,7 @@ import {
   type NestedSafeHashResult,
   type NestedSafeOwner,
 } from '@shield3/sky-safe-core';
-import { HashHex } from './HashHex';
+import { DerivationTag, SafeTxHashDerivation } from './SafeTxHashDerivation';
 
 interface NestedSafeHashesProps {
   network: string;
@@ -45,7 +45,6 @@ interface NestedSafeHashesProps {
    * not derive itself is not something to hand a signer.
    */
   computedParentSafeTxHash: string | null;
-  uppercase: boolean;
 }
 
 /**
@@ -63,23 +62,11 @@ function rpcUrlFor(network: string): string | undefined {
   }
 }
 
-function HashBlock({ label, value, uppercase }: { label: string; value: string; uppercase: boolean }) {
-  return (
-    <div>
-      <p className="text-sm font-semibold text-gray-700 mb-2">{label}</p>
-      <div className="bg-gray-900 p-3 rounded-lg">
-        <HashHex value={value} uppercase={uppercase} className="text-sm" />
-      </div>
-    </div>
-  );
-}
-
 export function NestedSafeHashes({
   network,
   chainId,
   parentSafeAddress,
   computedParentSafeTxHash,
-  uppercase,
 }: NestedSafeHashesProps) {
   const [open, setOpen] = useState(false);
   const [addressInput, setAddressInput] = useState('');
@@ -97,6 +84,21 @@ export function NestedSafeHashes({
   // frame.
   const [fetchedFor, setFetchedFor] = useState<string | null>(null);
   const [owners, setOwners] = useState<NestedSafeOwner[]>([]);
+
+  // The address field grows to fit its wrapped lines, on every change and
+  // every resize, so no part of the address is ever scrolled out of view.
+  const addressRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const field = addressRef.current;
+    if (!field) return;
+    const fit = () => {
+      field.style.height = 'auto';
+      field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [addressInput, open]);
 
   const rpcUrl = rpcUrlFor(network);
   const nestedAddress = toChecksumAddress(addressInput);
@@ -196,12 +198,14 @@ export function NestedSafeHashes({
   }, [chainId, nestedAddress, nonce, nonceError, effectiveVersion, parentSafeAddress, computedParentSafeTxHash]);
 
   return (
-    <details className="border border-gray-200 rounded-lg" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="px-4 py-3 text-sm font-semibold text-gray-700 cursor-pointer hover:bg-gray-50">
+    // A rule above, not a box, so the nested values share the left edge and
+    // the width of the values above.
+    <details className="border-t border-gray-200" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="pt-4 pb-1 text-sm font-semibold text-gray-700 cursor-pointer hover:text-gray-900">
         Nested Safe hashes
       </summary>
 
-      <div className="px-4 pb-4 pt-1 space-y-4">
+      <div className="pt-3 space-y-4">
         {!computedParentSafeTxHash ? (
           <p className="text-sm text-red-800">
             Unavailable while the computed safeTxHash does not match the Safe API.
@@ -236,15 +240,23 @@ export function NestedSafeHashes({
               <label htmlFor="nested-safe-address" className="block text-sm font-semibold text-gray-700 mb-1">
                 Nested Safe address
               </label>
-              <input
+              {/* A one-line entry in a textarea, so a long address wraps
+                  instead of scrolling: every character stays visible at
+                  every width. Enter does not add a line, and line breaks
+                  and surrounding whitespace in a paste are removed. */}
+              <textarea
+                ref={addressRef}
                 id="nested-safe-address"
-                type="text"
+                rows={1}
                 spellCheck={false}
                 autoComplete="off"
                 value={addressInput}
-                onChange={(e) => setAddressInput(e.target.value)}
+                onChange={(e) => setAddressInput(e.target.value.replace(/[\r\n]+/g, '').trim())}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.preventDefault();
+                }}
                 placeholder="0x0000000000000000000000000000000000000000"
-                className={`w-full ${ADDRESS_FIELD_WIDTH} font-mono text-sm px-3 py-2 border border-gray-300 rounded`}
+                className={`block w-full ${ADDRESS_FIELD_WIDTH} resize-none overflow-hidden break-all font-mono text-sm px-3 py-2 border border-gray-300 rounded`}
               />
               {addressError && <p className="text-sm text-red-800 mt-1">{addressError}</p>}
               {loading && <p className="text-sm text-gray-500 mt-1">Loading Safe info…</p>}
@@ -287,7 +299,7 @@ export function NestedSafeHashes({
 
             {fetchedFor === nestedAddress && computed && 'error' in computed && <p className="text-sm text-red-800">{computed.error}</p>}
 
-            {fetchedFor === nestedAddress && computed && 'result' in computed && (
+            {nestedAddress && fetchedFor === nestedAddress && computed && 'result' in computed && (
               <div className="space-y-4 pt-2">
                 <div>
                   <p className="text-sm font-semibold text-gray-700 mb-2">approveHash transaction</p>
@@ -307,9 +319,14 @@ export function NestedSafeHashes({
                   </dl>
                 </div>
 
-                <HashBlock label="Domain Hash:" value={computed.result.domainHash} uppercase={uppercase} />
-                <HashBlock label="Message Hash:" value={computed.result.messageHash} uppercase={uppercase} />
-                <HashBlock label="safeTxHash:" value={computed.result.safeTxHash} uppercase={uppercase} />
+                <SafeTxHashDerivation
+                  network={network}
+                  chainId={chainId}
+                  safeAddress={nestedAddress}
+                  version={effectiveVersion}
+                  hashes={computed.result}
+                  safeTxHashTag={<DerivationTag>Compare with Safe&apos;s Hashes tab</DerivationTag>}
+                />
               </div>
             )}
           </>

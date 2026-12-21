@@ -234,8 +234,9 @@ export default function Home() {
         </p>
         <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
           <p className="text-sm text-yellow-800">
-            <strong>Why verify?</strong> Hardware wallets like Ledger only show transaction hashes. This tool helps you
-            verify that the hash matches the transaction you expect to sign.
+            <strong>Why verify?</strong> A hardware wallet shows the chain ID and the Safe address, then the message
+            hash. Some devices also show the domain hash. Compare these values with this page. Compare the safeTxHash
+            with Safe&apos;s Hashes tab.
           </p>
         </div>
       </div>

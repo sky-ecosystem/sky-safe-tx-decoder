@@ -2,7 +2,7 @@
  * Read a Safe transaction that a person enters by hand: the JSON from the
  * Safe web app's JSON tab, or the ten fields typed one by one.
  *
- * Strict by design. These fields are the whole input to the hash a signer
+ * Strict by design. These fields are the whole input to the message hash a signer
  * compares with a hardware wallet, and a value that is close to right does not
  * fail: it produces a different hash. So nothing is guessed or repaired.
  * Every rejection names the field and the reason.

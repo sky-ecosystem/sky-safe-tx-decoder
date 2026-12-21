@@ -19,7 +19,7 @@ export {
 } from './nested.js';
 
 // Component functions (for advanced usage)
-export { calculateDomainHash } from './domain.js';
+export { calculateDomainHash, domainIncludesChainId } from './domain.js';
 export { calculateMessageHash } from './message.js';
 
 // Version utilities
