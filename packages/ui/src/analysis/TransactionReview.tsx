@@ -156,8 +156,9 @@ function NestedCallList({ calls }: { calls: DecodedFunction[] }) {
  * title keeps its original layout.
  */
 /**
- * The address in a "Signed by" row. Without an address-book label, it says so
- * next to the address. Other rows keep the shared Address behaviour.
+ * The address in a "Signed by" row, and in the Receiver row of a CoW order
+ * when the receiver is not the owner. Without an address-book label, it says
+ * so next to the address. Other rows keep the shared Address behaviour.
  */
 function SignerAddress({ address }: { address: string }) {
   useAddressTagsVersion();
@@ -283,7 +284,7 @@ function NestedCallCard({
                 <td className="pr-3 py-0.5 text-gray-600 whitespace-nowrap">{row.label}</td>
                 <td className="py-0.5 break-all">
                   {/^0x[0-9a-fA-F]{40}$/.test(row.value) ? (
-                    row.label === 'Signed by' ? (
+                    row.label === 'Signed by' || (call.cowOrder && row.label === 'Receiver') ? (
                       <SignerAddress address={row.value} />
                     ) : (
                       <Address address={row.value} />
@@ -997,7 +998,7 @@ function TransactionReviewBody({
   // confident WRONG label rather than a missing one, and one eth_call is what
   // turns that into a loud failure. When the call cannot be made the decoding
   // still renders, with the frozen table date stated — which is also the CLI's
-  // permanent behaviour, since the CLI makes no network calls at all.
+  // permanent behaviour, since the CLI does not call an RPC node.
   useEffect(() => {
     setPauChecks({ txKey: analyzed, results: {}, pending: {} });
 

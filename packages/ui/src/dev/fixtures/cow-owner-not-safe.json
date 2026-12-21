@@ -1,0 +1,43 @@
+{
+  "description": "Synthetic CoW Protocol setPreSignature, nonce 26: the order owner is not the Safe.",
+  "version": "1.3.0",
+  "transaction": {
+    "safe": "0xfeEDfaCeFeEdFaceFEedFACefEEDFaCEfEeDfAce",
+    "to": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41",
+    "value": "0",
+    "data": "0xec6cb13f000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000038e4448208c56b445ff1c44d1fbaef15936da2e418fcde2ee05b0c662fc913da79abbaabbaabbaabbaabbaabbaabbaabbaabbaabba70dbd8800000000000000000",
+    "operation": 0,
+    "safeTxGas": "0",
+    "baseGas": "0",
+    "gasPrice": "0",
+    "gasToken": "0x0000000000000000000000000000000000000000",
+    "refundReceiver": "0x0000000000000000000000000000000000000000",
+    "nonce": "26",
+    "isExecuted": false,
+    "isSuccessful": null,
+    "confirmations": [],
+    "dataDecoded": null,
+    "safeTxHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "cowOrders": {
+    "0xe4448208c56b445ff1c44d1fbaef15936da2e418fcde2ee05b0c662fc913da79abbaabbaabbaabbaabbaabbaabbaabbaabbaabba70dbd880": {
+      "uid": "0xe4448208c56b445ff1c44d1fbaef15936da2e418fcde2ee05b0c662fc913da79abbaabbaabbaabbaabbaabbaabbaabbaabbaabba70dbd880",
+      "owner": "0xabbaabbaabbaabbaabbaabbaabbaabbaabbaabba",
+      "sellToken": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "buyToken": "0xdc035d45d973e3ec169d2276ddab16f1e407384f",
+      "receiver": null,
+      "sellAmount": "250000000000",
+      "buyAmount": "249500000000000000000000",
+      "validTo": 1893456000,
+      "appData": "0xf0ea19aaaa167e85b708978ce6450591fedd68ea4c07d8f49dbad7381d4e4b26",
+      "feeAmount": "0",
+      "kind": "sell",
+      "partiallyFillable": false,
+      "sellTokenBalance": "erc20",
+      "buyTokenBalance": "erc20",
+      "signingScheme": "presign",
+      "signature": "0x",
+      "status": "presignaturePending"
+    }
+  }
+}

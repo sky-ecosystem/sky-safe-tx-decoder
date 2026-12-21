@@ -119,11 +119,45 @@ export interface DecodedFunction {
     contractSigner: boolean
   }
 
+  /**
+   * A CoW Protocol orderUid this call carries, for `resolveCowOrders` to look
+   * up in the CoW API and verify against the uid. See cow-settlement.ts.
+   */
+  cowOrder?: CowOrderClaim
+
   /** Warnings specific to this function */
   warnings?: string[]
 
   /** Risk level */
   riskLevel?: 'none' | 'low' | 'medium' | 'high'
+}
+
+/**
+ * A CoW Protocol orderUid in a GPv2Settlement call, parsed from calldata.
+ * The order fields are not in the transaction. `resolveCowOrders` reads them
+ * from the CoW API.
+ */
+export interface CowOrderClaim {
+  /** The call: a pre-signature, its removal, or a cancellation. */
+  action: 'presign' | 'unsign' | 'invalidate'
+  /** The full 56-byte orderUid. */
+  uid: Hex
+  /** Bytes 0 to 31 of the uid: the EIP-712 order digest. */
+  digest: Hex
+  /** Bytes 32 to 51 of the uid. */
+  owner: Address
+  /** Bytes 52 to 55 of the uid, a Unix time. */
+  validTo: number
+  /** The GPv2Settlement address the call goes to: the EIP-712 verifying contract. */
+  settlement: Address
+  /** The subject of the title: the account that sends the call. */
+  actor: string
+  /** True when the sender is known and is the owner. */
+  ownerIsSender: boolean
+  /** True when the sender is known and is not the owner: GPv2Settlement reverts the call. */
+  reverts: boolean
+  /** The rows the decoder states from the uid alone. Every lookup result keeps them. */
+  baseRows: Array<{ label: string; value: string }>
 }
 
 /**
