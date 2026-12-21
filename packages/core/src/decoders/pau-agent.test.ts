@@ -16,12 +16,24 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { Address, Hex } from 'viem';
-import { encodeAbiParameters, encodeFunctionData, parseAbi } from 'viem';
+import type { AbiParameter, Address, Hex } from 'viem';
+import { encodeAbiParameters, encodeFunctionData, encodePacked, getAddress, parseAbi, size } from 'viem';
 import { decodeMultiSend } from '../security/multisend-decoder.js';
 import { PAUAdministeredAgentDecoder, createPauAgentDecoders } from './pau-agent.js';
 import { isPauFrozenTableCaveat } from './pau-common.js';
-import { isCallFullyDecoded } from '../utils/forwarded-calls.js';
+import { PAU_DISPATCH_TABLES } from './pau-dispatch-table.js';
+import { contractName, hasOwnFinding, treeFindings } from './tree-common.js';
+import type { DecodedFunction } from './types.js';
+import { findForwardedCalls, isCallFullyDecoded } from '../utils/forwarded-calls.js';
+import { decodeBuiltIn } from './call-tree.js';
+import { decoderRegistry } from './registry.js';
+import { SAFE_EXEC_TRANSACTION_ABI } from './safe-exec.js';
+import {
+  mergePauVerificationTargets,
+  pauEmbeddedCalls,
+  pauKeyedVerificationTargets,
+  pauVerificationTargets,
+} from './pau-verify.js';
 
 const GROVE_AGENT = '0xdBD17832df0e57b1732cE1C84c652E820e549BAa';
 const GROVE_CONTROLLER = '0xbf83F5974B932c7D842254042717D6A2706CE5eE';
@@ -75,13 +87,23 @@ function setMaxExchangeRate(token: Address, shares: bigint, maxExpectedAssets: b
     ).slice(2)) as Hex;
 }
 
-/**
- * A context bullet, matched on its label and value. The separator between them
- * is the decoder's own and is matched as any single non-space character.
- */
-function bullet(label: string, value: string): RegExp {
-  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`${escape(label)} \\S ${escape(value)}`);
+/** The value of a labeled row a call shows by default. */
+function row(call: DecodedFunction, label: string): string {
+  const found = (call.rows ?? []).find(candidate => candidate.label === label);
+  if (!found) throw new Error(`no row labeled ${label}`);
+  return found.value;
+}
+
+/** The value of a labeled row a call shows under its details. */
+function detail(call: DecodedFunction, label: string): string {
+  const found = (call.detailRows ?? []).find(candidate => candidate.label === label);
+  if (!found) throw new Error(`no detail row labeled ${label}`);
+  return found.value;
+}
+
+/** Every label a call shows by default. */
+function rowLabels(call: DecodedFunction): string[] {
+  return (call.rows ?? []).map(candidate => candidate.label);
 }
 
 const ALL_FIXTURES = [
@@ -127,6 +149,25 @@ function agentCallFromFixture(name: string): Hex {
   return agentCall.data;
 }
 
+describe('the frozen table note on the Grove fixtures', () => {
+  it('is not a finding on any fixture', () => {
+    for (const name of ALL_FIXTURES) {
+      const decoded = decoder.decode(agentCallFromFixture(name));
+      expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat), name).toHaveLength(1);
+      expect(treeFindings(decoded), name).toEqual({ high: [], medium: [] });
+    }
+  });
+});
+
+describe('the registry', () => {
+  it('names both PAU Controllers and both AdministeredAgents', () => {
+    expect(contractName(GROVE_CONTROLLER)).toBe('Grove PAU Controller');
+    expect(contractName(SECOND_CONTROLLER)).toBe('PAU Controller');
+    expect(contractName(GROVE_AGENT)).toBe('Grove PAU AdministeredAgent');
+    expect(contractName(SECOND_AGENT)).toBe('PAU AdministeredAgent');
+  });
+});
+
 describe('PAUAdministeredAgentDecoder.canDecode', () => {
   it('claims a batchCall to its own agent', () => {
     expect(decoder.canDecode(GROVE_AGENT, '0x4e120423' as Hex)).toBe(true);
@@ -164,11 +205,17 @@ describe('the five real Grove transactions', () => {
     expect(decoded.generalWarnings).toBeUndefined();
     expect(decoded.nested).toHaveLength(2);
 
+    expect(decoded.main.title).toBe(
+      'The sender sends 2 calls through the Sky Parallelized Allocation Unit (PAU) AdministeredAgent.'
+    );
+
     const [mint, deposit] = decoded.nested!;
     expect(mint!.name).toBe('mint');
     expect(mint!.signature).toBe('mint(uint256)');
-    expect(mint!.explanation).toContain('0xa5b7e02d');
-    expect(mint!.explanation).toContain('0xa0712d68');
+    expect(mint!.location).toBe('Call 1');
+    expect(mint!.title).toBe('The PAU Controller mints 111,072.717425 USDS.');
+    expect(detail(mint!, 'Call selector (sent)')).toBe('0xa5b7e02d');
+    expect(detail(mint!, 'Delegate selector (executed)')).toBe('0xa0712d68');
     expect(paramValue(mint!, 'usdsAmount')).toContain('111,072.717425 USDS');
 
     expect(deposit!.name).toBe('deposit');
@@ -176,6 +223,11 @@ describe('the five real Grove transactions', () => {
     expect(paramValue(deposit!, 'basin')).toBe('0xf08943f817e1F902dEbC884c7B19Ea5764594Ac9');
     expect(paramValue(deposit!, 'asset')).toBe('0xdC035D45d973E3EC169d2276DDab16f1e407384F');
     expect(paramValue(deposit!, 'amount')).toContain('111,072.717425 USDS');
+    expect(deposit!.location).toBe('Call 2');
+    expect(deposit!.title).toBe('The PAU Controller deposits 111,072.717425 USDS into JTRSY Grove Basin.');
+    expect(row(deposit!, 'Basin')).toBe('0xf08943f817e1F902dEbC884c7B19Ea5764594Ac9');
+    expect(row(deposit!, 'Asset')).toBe('0xdC035D45d973E3EC169d2276DDab16f1e407384F');
+    expect(row(deposit!, 'Minimum shares out')).toBe('0 raw units of Basin shares, not tokens');
   });
 
   it('decodes nonce 9 — Basin withdraw, PSM swap, USDS burn', () => {
@@ -187,6 +239,11 @@ describe('the five real Grove transactions', () => {
     expect(paramValue(decoded.nested![0]!, 'maxAmount')).toContain('10,000,000 USDC');
     expect(paramValue(decoded.nested![1]!, 'usdcAmount')).toContain('111,084.66881 USDC');
     expect(paramValue(decoded.nested![2]!, 'usdsAmount')).toContain('111,084.66881 USDS');
+    expect(decoded.nested!.map(call => call.title)).toEqual([
+      'The PAU Controller withdraws at most 10,000,000 USDC from JTRSY Grove Basin.',
+      'The PAU Controller swaps 111,084.66881 USDC for USDS through the Peg Stability Module (PSM).',
+      'The PAU Controller burns 111,084.66881 USDS.',
+    ]);
   });
 
   it('decodes nonce 10 — a Uniswap v3 swap', () => {
@@ -197,10 +254,17 @@ describe('the five real Grove transactions', () => {
     expect(swap.signature).toBe('swap(address,address,uint256,uint256,uint24)');
     expect(paramValue(swap, 'pool')).toBe(AUSD_USDC_POOL);
     expect(paramValue(swap, 'tokenIn')).toBe('0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48');
-    expect(paramValue(swap, 'amountIn')).toBe('750000000000');
+    expect(paramValue(swap, 'amountIn')).toBe('750000000000 = 750,000 USDC');
     expect(paramValue(swap, 'tickDelta')).toBe('10');
-    // maxSlippage does not bound a swap, and the decoder says so.
-    expect(swap.explanation).toContain('not by maxSlippage');
+    expect(swap.title).toBe(
+      'The PAU Controller swaps 750,000 USDC through Uniswap v3 AUSD/USDC.'
+    );
+    expect(row(swap, 'Pool')).toBe(AUSD_USDC_POOL);
+    expect(row(swap, 'Minimum out')).toBe('749250000000 raw units of the token received');
+    expect(row(swap, 'Tick delta')).toBe(
+      '10. The swap price may move at most this many ticks from the time-weighted average price (TWAP).'
+    );
+    expect(rowLabels(swap)).not.toContain('Bounds');
   });
 
   it('decodes nonce 11 — addLiquidity, with its tick and amount tuples', () => {
@@ -215,6 +279,17 @@ describe('the five real Grove transactions', () => {
     expect(paramValue(add, 'target')).toBe('{amount0: 48900000000, amount1: 51100000000}');
     expect(paramValue(add, 'min')).toBe('{amount0: 48875549999, amount1: 48875549999}');
     expect(paramValue(add, 'deadline')).toBe('1787187563');
+    expect(add.title).toBe('The PAU Controller adds liquidity to Uniswap v3 AUSD/USDC.');
+    expect(row(add, 'Ticks')).toBe('lower -10, upper 10');
+    // tokenId 0 mints a new position (UniswapV3Facet.sol line 372).
+    expect(row(add, 'Position')).toBe('0. The call mints a new position.');
+    expect(row(add, 'Target amounts')).toBe(
+      'amount0 48900000000, amount1 51100000000, in raw units of the pool tokens'
+    );
+    expect(row(add, 'Minimum amounts')).toBe(
+      'amount0 48875549999, amount1 48875549999, in raw units of the pool tokens'
+    );
+    expect(row(add, 'Deadline')).toBe('1787187563 (2026-08-20T00:59:23.000Z)');
   });
 
   it('decodes nonce 12 — removeLiquidity', () => {
@@ -225,18 +300,28 @@ describe('the five real Grove transactions', () => {
     expect(remove.signature).toBe('removeLiquidity(address,uint256,uint128,(uint256,uint256),uint256)');
     expect(paramValue(remove, 'tokenId')).toBe('1352494');
     expect(paramValue(remove, 'liquidity')).toBe('1000223324856');
+    expect(remove.title).toBe(
+      'The PAU Controller removes liquidity from position 1352494 in Uniswap v3 AUSD/USDC.'
+    );
+    expect(row(remove, 'Liquidity')).toBe('1000223324856 Uniswap v3 liquidity units, not tokens');
   });
 
-  it('names the Controller, facet, integration and both selectors on every call', () => {
+  it('names the Controller, and puts the facet, integration and both selectors in the details', () => {
     for (const name of ALL_FIXTURES) {
       const decoded = decoder.decode(agentCallFromFixture(name));
       for (const call of decoded.nested!) {
-        expect(call.explanation).toContain(`Controller — ${GROVE_CONTROLLER}`);
-        expect(call.explanation).toMatch(/Facet — 0x[0-9a-fA-F]{40} \(\w+\)/);
-        expect(call.explanation).toMatch(/Call selector \(sent\) — 0x[0-9a-f]{8}/);
-        expect(call.explanation).toMatch(/Delegate selector \(executed\) — 0x[0-9a-f]{8}/);
-        expect(call.explanation).toMatch(/Integration id — 0x[0-9a-f]{64}/);
-        expect(call.explanation).toContain('ETH value — 0 wei');
+        expect(call.target).toBe(GROVE_CONTROLLER);
+        expect(call.title).toMatch(/^The PAU Controller /);
+        expect(detail(call, 'Facet')).toMatch(/^\w+Facet$/);
+        expect(detail(call, 'Facet address')).toMatch(/^0x[0-9a-fA-F]{40}$/);
+        expect(detail(call, 'Call selector (sent)')).toMatch(/^0x[0-9a-f]{8}$/);
+        expect(detail(call, 'Delegate selector (executed)')).toMatch(/^0x[0-9a-f]{8}$/);
+        expect(detail(call, 'Integration id')).toMatch(/^0x[0-9a-f]{64} \(\w+\)$/);
+        expect(detail(call, 'ETH value')).toBe('0 wei');
+        // None of them is a row a signer sees by default.
+        expect(rowLabels(call)).not.toContain('Facet');
+        expect(rowLabels(call)).not.toContain('Call selector (sent)');
+        expect(rowLabels(call)).not.toContain('Integration id');
       }
     }
   });
@@ -254,20 +339,34 @@ describe('the five real Grove transactions', () => {
     }
   });
 
-  it('states the frozen block once for the batch, never on a call', () => {
+  it('states the table date once for the batch, never on a call', () => {
     const decoded = decoder.decode(agentCallFromFixture('pau-basin-withdraw-psm-burn'));
 
     const caveats = decoded.main.warnings!.filter(isPauFrozenTableCaveat);
-    expect(caveats).toHaveLength(1);
-    expect(caveats[0]).toMatch(/frozen at block \d+ \(\d{4}-\d{2}-\d{2}\)/);
+    expect(caveats).toEqual(['Function names are from the PAU routing table as of 16 Dec 2026.']);
 
     // Three calls, one caveat. Repeating it under each buried the arguments,
     // and the web UI drops it in favour of its own live-check banner.
     expect(decoded.nested).toHaveLength(3);
     for (const call of decoded.nested!) {
-      expect(call.explanation).not.toContain('frozen at block');
-      expect(call.warnings ?? []).not.toContain(expect.stringContaining('frozen at block'));
+      expect(call.explanation).not.toContain('routing table');
+      expect((call.warnings ?? []).filter(isPauFrozenTableCaveat)).toEqual([]);
     }
+  });
+
+  it('states the caveat once for a batch that reaches two Controllers with the same table date', () => {
+    const groveTable = PAU_DISPATCH_TABLES.find(table => table.controller === GROVE_CONTROLLER)!;
+    const secondTable = PAU_DISPATCH_TABLES.find(table => table.controller === SECOND_CONTROLLER)!;
+    expect(groveTable.frozenAtDate).toBe(secondTable.frozenAtDate);
+    const decoded = decoder.decode(
+      batchCall([
+        { target: GROVE_CONTROLLER, data: '0xdeadbeef' },
+        { target: SECOND_CONTROLLER, data: '0xdeadbeef' },
+      ])
+    );
+    expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat)).toEqual([
+      'Function names are from the PAU routing table as of 16 Dec 2026.',
+    ]);
   });
 
   it('does not repeat the selector-swap mechanics under every call', () => {
@@ -290,7 +389,10 @@ describe('the five real Grove transactions', () => {
         decoded.main.explanation,
         ...decoded.main.parameters.map(p => String(p.value)),
         ...decoded.nested!.flatMap(call => [
+          call.title,
           call.explanation,
+          ...(call.rows ?? []).map(r => r.value),
+          ...(call.detailRows ?? []).map(r => r.value),
           ...call.parameters.map(p => String(p.value)),
         ]),
       ].join('\n');
@@ -308,27 +410,36 @@ describe('a Controller this build holds no table for', () => {
   const call = decoded.nested![0]!;
 
   it('refuses to name the call', () => {
-    expect(call.name).toBe('unknown Controller');
+    expect(call.name).toBe('not decoded');
+    expect(call.title).toBe('Not decoded. The tool does not hold a PAU dispatch table for this address.');
     expect(call.riskLevel).toBe('high');
+    expect(call.warnings!.join('\n')).toContain(
+      'The address in the Contract row is not a PAU Controller that the tool holds a dispatch table for.'
+    );
   });
 
-  it('tells the signer how to resolve the selector themselves', () => {
-    expect(call.explanation).toContain('Read getDispatch(');
-    expect(call.explanation).toContain('before signing');
+  it('tells the signer to verify the calldata, and the read that settles it for a Controller', () => {
+    const warning = call.warnings!.join('\n');
+    expect(warning).toContain('Verify the raw calldata by hand before signing.');
+    expect(warning).toContain(
+      'If the address is a PAU Controller, read getDispatch on it with the selector in the Call selector row.'
+    );
+    // A selector is in a row, not in a sentence.
+    expect(warning).not.toContain('0xa5b7e02d');
+    expect(call.title).not.toContain('0xa5b7e02d');
   });
 
   it('renders the target, the selector and the full calldata', () => {
-    expect(call.explanation).toContain(UNKNOWN_CONTROLLER);
-    expect(call.explanation).toContain('0xa5b7e02d');
     expect(call.target).toBe(UNKNOWN_CONTROLLER);
+    expect(row(call, 'Call selector')).toBe('0xa5b7e02d');
     expect(call.rawCalldata).toBe(
       '0xa5b7e02d000000000000000000000000000000000000000000000000000000000000002a'
     );
   });
 
-  it('lifts the warning onto the batch, which is where the UI renders it', () => {
+  it('keeps the warning on the call and rates the batch high', () => {
     expect(decoded.main.riskLevel).toBe('high');
-    expect(decoded.main.warnings!.join('\n')).toContain(UNKNOWN_CONTROLLER);
+    expect(treeFindings(decoded).high).toEqual([call]);
   });
 });
 
@@ -339,19 +450,23 @@ describe('a call selector the frozen table does not hold', () => {
   const call = decoded.nested![0]!;
 
   it('refuses to name the call', () => {
-    expect(call.name).toBe('unknown call selector');
+    expect(call.name).toBe('not decoded');
+    expect(call.title).toBe('Not decoded. The call selector is not in the frozen dispatch table.');
+    expect(row(call, 'Call selector')).toBe('0xdeadbeef');
     expect(call.riskLevel).toBe('high');
   });
 
   it('says the mapping is on-chain state and names the frozen block', () => {
-    expect(call.explanation).toContain('Read getDispatch(');
-    expect(call.explanation).toMatch(/frozen at block \d+/);
-    expect(call.explanation).toContain('0xdeadbeef');
-    expect(call.explanation).toContain(GROVE_CONTROLLER);
+    const warning = call.warnings!.join('\n');
+    expect(warning).toContain('The selector in the Call selector row is not in the frozen dispatch table');
+    expect(warning).not.toContain('0xdeadbeef');
+    expect(warning).toMatch(/frozen at block \d+ \(\d{4}-\d{2}-\d{2}\)/);
+    expect(warning).toContain('A selector wired after that block is not in the table.');
+    expect(call.target).toBe(GROVE_CONTROLLER);
   });
 
   it('tells the signer which read settles it', () => {
-    expect(call.explanation).toContain('getDispatch(0xdeadbeef)');
+    expect(call.warnings!.join('\n')).toContain('Read getDispatch on the Controller with that selector.');
   });
 });
 
@@ -368,8 +483,14 @@ describe('setMaxSlippage rendering', () => {
     const call = decoded.nested![0]!;
     expect(call.signature).toBe('setMaxSlippage(address,uint256)');
     expect(paramValue(call, 'maxSlippage')).toContain('999000000000000000');
-    expect(paramValue(call, 'maxSlippage')).toContain('at least 99.9% of expected');
-    expect(call.explanation).toContain('keyed by pool, not token');
+    expect(paramValue(call, 'maxSlippage')).toContain('at least 99.9% of the expected amount');
+    expect(call.title).toBe(
+      'The PAU Controller sets the max slippage of Uniswap v3 AUSD/USDC to a 0.1% tolerance.'
+    );
+    expect(row(call, 'Max slippage')).toBe(
+      '999000000000000000. The result must be at least 99.9% of the expected amount. The tolerance is 0.1%.'
+    );
+    expect(row(call, 'Applies to')).toBe('addLiquidity and removeLiquidity in this pool. Not swaps.');
     expect(call.warnings).toEqual([]);
   });
 
@@ -378,10 +499,17 @@ describe('setMaxSlippage rendering', () => {
       batchCall([{ target: GROVE_CONTROLLER, data: setMaxSlippage(0n) }])
     );
     const call = decoded.nested![0]!;
-    expect(paramValue(call, 'maxSlippage')).toContain('unset');
-    expect(call.warnings!.join('\n')).toContain('does NOT mean zero tolerance');
-    // The UI renders the batch's warnings, not a nested call's, so it must land there too.
-    expect(decoded.main.warnings!.join('\n')).toContain('does NOT mean zero tolerance');
+    expect(paramValue(call, 'maxSlippage')).toBe('0');
+    expect(row(call, 'Max slippage')).toBe('0');
+    expect(call.title).toBe(
+      'The PAU Controller sets the max slippage of Uniswap v3 AUSD/USDC to 0, the unset state.'
+    );
+    expect(call.warnings).toEqual([
+      '⚠️ With max slippage 0, addLiquidity and removeLiquidity through the Controller revert.',
+    ]);
+    expect(call.riskLevel).toBe('medium');
+    // The warning stays on the call, which the renderers show it on, and counts once.
+    expect(treeFindings(decoded).medium).toEqual([call]);
   });
 
   it('applies the same reading to the AaveFacet on the second Controller', () => {
@@ -398,19 +526,38 @@ describe('setMaxSlippage rendering', () => {
     );
     const call = decoded.nested![0]!;
     expect(call.signature).toBe('setMaxSlippage(address,uint256)');
-    expect(call.explanation).toContain('(AaveFacet)');
+    expect(detail(call, 'Facet')).toBe('AaveFacet');
     // A different facet from the UniswapV3Facet entry above, under the same
     // delegate selector 0x73d76dbe.
-    expect(call.explanation).not.toContain(UNISWAP_V3_FACET);
-    expect(paramValue(call, 'maxSlippage')).toContain('at least 99.5% of expected');
-    expect(call.explanation).toContain('keyed by the aToken, not the underlying token');
+    expect(detail(call, 'Facet address')).not.toBe(UNISWAP_V3_FACET);
+    expect(paramValue(call, 'maxSlippage')).toContain('at least 99.5% of the expected amount');
+    expect(call.title).toBe(
+      'The PAU Controller sets the max slippage of the aToken in the aToken row to a 0.5% tolerance.'
+    );
+    expect(row(call, 'Applies to')).toBe('deposit into this aToken.');
+  });
+
+  it('states that Aave deposits revert with max slippage 0', () => {
+    const data = ('0x0c61b8e5' +
+      encodeAbiParameters(
+        [{ type: 'address' }, { type: 'uint256' }],
+        ['0x1111111111111111111111111111111111111111', 0n]
+      ).slice(2)) as Hex;
+    const decoded = decoder.decode(batchCall([{ target: SECOND_CONTROLLER, data }]));
+    const call = decoded.nested![0]!;
+    expect(row(call, 'Max slippage')).toBe('0');
+    expect(call.warnings).toEqual(['⚠️ With max slippage 0, deposits through the Controller revert.']);
+    expect(call.riskLevel).toBe('medium');
   });
 
   it('renders 1e18 as no slippage allowed', () => {
     const decoded = decoder.decode(
       batchCall([{ target: GROVE_CONTROLLER, data: setMaxSlippage(10n ** 18n) }])
     );
-    expect(paramValue(decoded.nested![0]!, 'maxSlippage')).toContain('no slippage allowed');
+    expect(paramValue(decoded.nested![0]!, 'maxSlippage')).toContain('The setting does not allow slippage.');
+    expect(decoded.nested![0]!.title).toBe(
+      'The PAU Controller sets the max slippage of Uniswap v3 AUSD/USDC to an exact match of the expected amount.'
+    );
   });
 });
 
@@ -426,7 +573,24 @@ describe('tick bounds and TWAP windows', () => {
     expect(call.signature).toBe('setLiquidityLowerTickBound(address,int24)');
     expect(paramValue(call, 'lowerTickBound')).toBe('-276330');
     expect(call.parameters.find(p => p.name === 'lowerTickBound')!.type).toBe('int24');
-    expect(call.explanation).toContain('a Uniswap v3 tick, not a price');
+    expect(call.title).toBe(
+      'The PAU Controller sets the lower tick bound for liquidity in Uniswap v3 AUSD/USDC to tick -276330.'
+    );
+    expect(rowLabels(call)).toEqual(['Pool']);
+  });
+
+  it('states what the max tick delta caps', () => {
+    const data = ('0x25eb3da5' +
+      encodeAbiParameters(
+        [{ type: 'address' }, { type: 'uint24' }],
+        [AUSD_USDC_POOL, 200]
+      ).slice(2)) as Hex;
+    const call = decoder.decode(batchCall([{ target: GROVE_CONTROLLER, data }])).nested![0]!;
+    expect(call.signature).toBe('setMaxTickDelta(address,uint24)');
+    expect(call.title).toBe('The PAU Controller sets the max tick delta of Uniswap v3 AUSD/USDC to 200 ticks.');
+    expect(row(call, 'Meaning')).toBe(
+      'The value caps how far the pool price may sit from its time-weighted average price (TWAP) for a swap.'
+    );
   });
 
   it('shows a uint32 TWAP window as its raw value with the type stated', () => {
@@ -439,7 +603,10 @@ describe('tick bounds and TWAP windows', () => {
     const call = decoded.nested![0]!;
     expect(call.signature).toBe('setTWAPSecondsAgo(address,uint32)');
     expect(paramValue(call, 'twapSecondsAgo')).toBe('3600');
-    expect(call.explanation).toContain('TWAP lookback window, in seconds');
+    expect(call.title).toBe(
+      'The PAU Controller sets the time-weighted average price (TWAP) lookback window of ' +
+        'Uniswap v3 AUSD/USDC to 3600 seconds.'
+    );
   });
 });
 
@@ -454,12 +621,29 @@ describe('batch-level checks', () => {
         },
       ])
     );
-    expect(decoded.main.warnings!.join('\n')).toContain('forwards ETH');
+    expect(decoded.main.warnings!.join('\n')).toContain('At least one call in the batch sends ETH.');
+    expect(row(decoded.nested![0]!, 'ETH sent')).toBe('1 wei');
+  });
+
+  it('names a call whose arguments do not decode, with viem\'s short message only', () => {
+    // mint(uint256) through call selector 0xa5b7e02d with a 5-byte argument.
+    const decoded = decoder.decode(batchCall([{ target: GROVE_CONTROLLER, data: '0xa5b7e02d0000000001' }]));
+    const call = decoded.nested![0]!;
+    expect(call.name).toBe('not decoded');
+    expect(call.title).toBe('Not decoded. The arguments do not decode as mint(uint256).');
+    expect(call.riskLevel).toBe('high');
+    const warning = call.warnings!.join('\n');
+    expect(warning).toMatch(/^⚠️ The arguments do not decode as mint\(uint256\): .+\. Verify the raw calldata by hand before signing\.$/);
+    // The full viem message repeats the calldata and names the viem version.
+    expect(warning).not.toContain('Version: viem');
+    expect(warning).not.toContain('\n');
+    expect(warning).toContain('is too small for given parameters. Verify');
   });
 
   it('flags a call with no 4-byte selector', () => {
     const decoded = decoder.decode(batchCall([{ target: GROVE_CONTROLLER, data: '0x' }]));
-    expect(decoded.nested![0]!.name).toBe('call with no selector');
+    expect(decoded.nested![0]!.name).toBe('not decoded');
+    expect(decoded.nested![0]!.title).toBe('Not decoded. The call does not have a 4-byte selector.');
     expect(decoded.nested![0]!.riskLevel).toBe('high');
   });
 
@@ -526,14 +710,19 @@ describe('the PSM and ERC-4626 facets on the second Controller', () => {
   it('decodes swapUSDSToUSDC from nonce 22 in USDC, the amount received', () => {
     const { decoded, call } = one(REAL.swapUSDSToUSDC);
     expect(call.signature).toBe('swapUSDSToUSDC(uint256)');
-    expect(call.explanation).toMatch(bullet('Call selector (sent)', '0x3f45168c'));
-    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0x5acb7053'));
-    expect(call.explanation).toMatch(bullet('Facet', `${PSM_FACET} (PSMFacet)`));
-    expect(call.explanation).toMatch(
-      bullet('Integration id', '0x50534d5f46414345540000000000000000000000000000000000000000000000 (PSM_FACET)')
+    expect(detail(call, 'Call selector (sent)')).toBe('0x3f45168c');
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0x5acb7053');
+    expect(detail(call, 'Facet')).toBe('PSMFacet');
+    expect(detail(call, 'Facet address')).toBe(PSM_FACET);
+    expect(detail(call, 'Integration id')).toBe(
+      '0x50534d5f46414345540000000000000000000000000000000000000000000000 (PSM_FACET)'
     );
     expect(paramValue(call, 'usdcAmount')).toBe('1000000000000 = 1,000,000 USDC');
-    expect(call.explanation).toContain('usdcAmount is the USDC received, not the USDS spent');
+    expect(call.title).toBe(
+      'The PAU Controller swaps USDS for 1,000,000 USDC through the Peg Stability Module (PSM).'
+    );
+    // PSMFacet.sol line 102: usdcAmount * to18ConversionFactor(), 1e12 for USDC.
+    expect(row(call, 'USDS spent')).toBe('1,000,000 USDS');
     expect(call.riskLevel).toBe('medium');
     expect(decoded.generalWarnings).toBeUndefined();
   });
@@ -543,54 +732,71 @@ describe('the PSM and ERC-4626 facets on the second Controller', () => {
       encodeAbiParameters([{ type: 'uint256' }], [250_000_000_000n]).slice(2)) as Hex;
     const { call } = one(data);
     expect(call.signature).toBe('swapUSDCToUSDS(uint256)');
-    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0x115c48d5'));
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0x115c48d5');
     expect(paramValue(call, 'usdcAmount')).toBe('250000000000 = 250,000 USDC');
+    expect(call.title).toBe(
+      'The PAU Controller swaps 250,000 USDC for USDS through the Peg Stability Module (PSM).'
+    );
     expect(call.explanation).not.toContain('not the USDS spent');
   });
 
   it('decodes deposit from nonce 22: vault first, asset amount unscaled, shares a minimum', () => {
     const { call } = one(REAL.deposit);
     expect(call.signature).toBe('deposit(address,uint256,uint256)');
-    expect(call.explanation).toMatch(bullet('Call selector (sent)', '0xfc78974a'));
-    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0x0efe6a8b'));
-    expect(call.explanation).toMatch(bullet('Facet', `${ERC4626_FACET} (ERC4626Facet)`));
-    expect(call.explanation).toMatch(
-      bullet('Integration id', '0x455243343632365f464143455400000000000000000000000000000000000000 (ERC4626_FACET)')
+    expect(detail(call, 'Call selector (sent)')).toBe('0xfc78974a');
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0x0efe6a8b');
+    expect(detail(call, 'Facet')).toBe('ERC4626Facet');
+    expect(detail(call, 'Facet address')).toBe(ERC4626_FACET);
+    expect(detail(call, 'Integration id')).toBe(
+      '0x455243343632365f464143455400000000000000000000000000000000000000 (ERC4626_FACET)'
     );
     expect(paramValue(call, 'token')).toBe(OSERO_VAULT);
     // The asset is token.asset(), which the calldata does not carry. A bare
     // integer keeps the UI's decimals picker live.
     expect(call.parameters.find(p => p.name === 'amount')!.value).toBe(1_000_000_000_000n);
     expect(call.parameters.find(p => p.name === 'minSharesOut')!.value).toBe(995882889672435604123488n);
-    expect(call.explanation).toContain('token is the ERC-4626 vault, not the asset deposited.');
-    expect(call.explanation).toContain('amount counts units of the vault asset.');
-    expect(call.explanation).toContain(
-      `minSharesOut is denominated in the shares of the vault named by parameter 0 (${OSERO_VAULT}).`
+    // token is the ERC-4626 vault, not the asset deposited. amount counts
+    // units of the vault asset.
+    expect(call.title).toBe(
+      'The PAU Controller deposits 1000000000000 raw units of the vault asset into the ERC-4626 ' +
+        'vault in the Vault row.'
+    );
+    expect(row(call, 'Vault')).toBe(OSERO_VAULT);
+    expect(row(call, 'Minimum shares out')).toBe(
+      '995882889672435604123488 raw units of the shares of the vault in the Vault row'
     );
   });
 
   it('decodes withdraw from nonce 23: asset amount, then a maximum on shares burned', () => {
     const { call } = one(REAL.withdraw);
     expect(call.signature).toBe('withdraw(address,uint256,uint256)');
-    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0xb5c5f672'));
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0xb5c5f672');
     expect(paramValue(call, 'token')).toBe(OSERO_VAULT);
     expect(call.parameters.find(p => p.name === 'amount')!.value).toBe(400_000_000_000n);
     expect(call.parameters.find(p => p.name === 'maxSharesIn')!.value).toBe(399123414920789393195063n);
-    expect(call.explanation).toContain('token is the ERC-4626 vault, not the asset withdrawn.');
-    expect(call.explanation).toContain('amount counts units of the vault asset.');
-    expect(call.explanation).toContain('maxSharesIn is denominated in the shares of the vault');
+    expect(call.title).toBe(
+      'The PAU Controller withdraws 400000000000 raw units of the vault asset from the ERC-4626 ' +
+        'vault in the Vault row.'
+    );
+    expect(row(call, 'Vault')).toBe(OSERO_VAULT);
+    expect(row(call, 'Maximum shares in')).toBe(
+      '399123414920789393195063 raw units of the shares of the vault in the Vault row'
+    );
   });
 
   it('decodes redeem from nonce 24: shares first, then a minimum on assets received', () => {
     const { call } = one(REAL.redeem);
     expect(call.signature).toBe('redeem(address,uint256,uint256)');
-    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0x2b83cccd'));
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0x2b83cccd');
     expect(paramValue(call, 'token')).toBe(OSERO_VAULT);
     expect(call.parameters.find(p => p.name === 'shares')!.value).toBe(598141792170324408414756n);
     expect(call.parameters.find(p => p.name === 'minAssetsOut')!.value).toBe(599463662533n);
-    expect(call.explanation).toContain('token is the ERC-4626 vault, not the asset received.');
-    expect(call.explanation).toContain('shares is denominated in the shares of the vault');
-    expect(call.explanation).toContain('minAssetsOut counts units of the vault asset.');
+    expect(call.title).toBe(
+      'The PAU Controller redeems 598141792170324408414756 raw units of shares of the ERC-4626 ' +
+        'vault in the Vault row.'
+    );
+    expect(row(call, 'Vault')).toBe(OSERO_VAULT);
+    expect(row(call, 'Minimum assets out')).toBe('599463662533 raw units of the vault asset');
   });
 
   it('scales a share amount when the vault is in the token registry', () => {
@@ -606,6 +812,10 @@ describe('the PSM and ERC-4626 facets on the second Controller', () => {
     const { call } = one(data);
     expect(paramValue(call, 'minSharesOut')).toBe('950000000000000000000000 = 950,000 sUSDS');
     expect(call.parameters.find(p => p.name === 'amount')!.value).toBe(10n ** 24n);
+    expect(row(call, 'Minimum shares out')).toBe('950,000 sUSDS');
+    expect(call.title).toBe(
+      'The PAU Controller deposits 1000000000000000000000000 raw units of the vault asset into sUSDS.'
+    );
   });
 
   it('renders the rate setMaxExchangeRate stores, matching the value set on chain', () => {
@@ -613,31 +823,42 @@ describe('the PSM and ERC-4626 facets on the second Controller', () => {
     // (6 decimals) per share (18 decimals), so 1e36 * 2e6 / 1e18.
     const { decoded, call } = one(setMaxExchangeRate(OSERO_VAULT, 10n ** 18n, 2_000_000n));
     expect(call.signature).toBe('setMaxExchangeRate(address,uint256,uint256)');
-    expect(call.explanation).toMatch(bullet('Delegate selector (executed)', '0x7011df99'));
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0x7011df99');
     expect(paramValue(call, 'token')).toBe(OSERO_VAULT);
     expect(call.parameters.find(p => p.name === 'shares')!.value).toBe(10n ** 18n);
     expect(call.parameters.find(p => p.name === 'maxExpectedAssets')!.value).toBe(2_000_000n);
-    expect(call.explanation).toContain(
-      'Stores a max exchange rate of 1e36 * 2000000 / 1000000000000000000 = ' +
-        '2000000000000000000000000, rounded down.'
+    expect(call.title).toBe(
+      'The PAU Controller sets the max exchange rate of the ERC-4626 vault in the Vault row to ' +
+        '2000000000000000000000000.'
     );
-    expect(call.explanation).toContain('Moves no funds.');
-    expect(call.explanation).toContain('Requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.');
+    expect(rowLabels(call)).not.toContain('Stored rate');
+    expect(row(call, 'Effect')).toBe(
+      'The call does not move funds. The rate caps the assets per share that a deposit into this ' +
+        'vault may pay. The rate does not bound withdraw or redeem.'
+    );
+    expect(rowLabels(call)).not.toContain('Role');
+    expect(detail(call, 'Role')).toBe('The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.');
     expect(call.warnings).toEqual([]);
     expect(decoded.main.riskLevel).toBe('medium');
   });
 
   it('warns that maxExpectedAssets 0 blocks deposits rather than removing the cap', () => {
     const { decoded, call } = one(setMaxExchangeRate(OSERO_VAULT, 10n ** 18n, 0n));
-    expect(call.explanation).toContain('Stores a max exchange rate of 0');
-    expect(call.warnings!.join('\n')).toContain('does NOT remove the cap');
-    // The UI renders the batch's warnings, not a nested call's.
-    expect(decoded.main.warnings!.join('\n')).toContain('does NOT remove the cap');
+    expect(call.title).toBe(
+      'The PAU Controller sets the max exchange rate of the ERC-4626 vault in the Vault row to 0.'
+    );
+    expect(row(call, 'Stored rate')).toContain('stores a max exchange rate of 0');
+    expect(call.warnings!.join('\n')).toContain('does not remove the cap');
+    // The warning stays on the call, which the renderers show it on, and counts once.
+    expect(treeFindings(decoded).medium).toEqual([call]);
   });
 
   it('warns that shares 0 with non-zero assets reverts', () => {
     const { call } = one(setMaxExchangeRate(OSERO_VAULT, 0n, 1n));
     expect(call.warnings!.join('\n')).toContain('ERC4626Facet/zero-shares');
+    expect(call.title).toBe(
+      'The call to set the max exchange rate of the ERC-4626 vault in the Vault row reverts.'
+    );
   });
 
   it('decodes every new call in one batch with a single frozen-table caveat', () => {
@@ -682,6 +903,9 @@ describe('AdministeredAgent.call', () => {
     expect(decoded.isMulticall).toBe(true);
     expect(decoded.main.name).toBe('call');
     expect(decoded.main.signature).toBe('call(address,bytes)');
+    expect(decoded.main.title).toBe(
+      'The sender sends 1 call through the Sky Parallelized Allocation Unit (PAU) AdministeredAgent.'
+    );
     expect(decoded.main.parameters).toEqual([]);
     expect(decoded.generalWarnings).toBeUndefined();
     expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat)).toHaveLength(1);
@@ -715,8 +939,8 @@ describe('AdministeredAgent.call', () => {
   it('states that call forwards the ETH sent to the agent, not a number', () => {
     // msg.value is not in the calldata. A "0 wei" here would be a guess.
     const call = second.decode(REAL_NONCE_23).nested![0]!;
-    expect(call.explanation).toMatch(
-      bullet('ETH value', 'the value sent to the AdministeredAgent, which call forwards in full')
+    expect(detail(call, 'ETH value')).toBe(
+      'AdministeredAgent.call forwards the ETH value of the call to the agent in full. The calldata does not carry the amount.'
     );
     expect(call.explanation).not.toContain('0 wei');
   });
@@ -728,45 +952,59 @@ describe('AdministeredAgent.call', () => {
       args: [SECOND_CONTROLLER, '0xdeadbeef0000000000000000000000000000000000000000000000000000000000000001'],
     });
     const decoded = second.decode(data);
-    expect(decoded.nested![0]!.name).toBe('unknown call selector');
+    expect(decoded.nested![0]!.name).toBe('not decoded');
+    expect(decoded.nested![0]!.title).toBe('Not decoded. The call selector is not in the frozen dispatch table.');
     expect(decoded.main.riskLevel).toBe('high');
-    expect(decoded.main.warnings!.join('\n')).toContain('0xdeadbeef');
+    expect(row(decoded.nested![0]!, 'Call selector')).toBe('0xdeadbeef');
   });
 
   it('never reports a call it cannot name as anything below high risk', () => {
     // Every way the inner Controller call can be unrecognised: a selector that
     // is on no frozen table at all, a real selector of the OTHER Controller,
     // a target with no frozen table, and calldata with no selector. Each must
-    // reach the same high-risk state, with its warning lifted onto the outer
-    // call, which is the list the UI renders.
-    const cases: Array<{ target: Address; data: Hex; name: string; mustMention: string }> = [
-      { target: SECOND_CONTROLLER, data: '0xdeadbeef', name: 'unknown call selector', mustMention: '0xdeadbeef' },
+    // reach the same high-risk state, with its warning on the call and the
+    // outer call rated high.
+    const cases: Array<{ target: Address; data: Hex; title: string; mustMention: string }> = [
+      {
+        target: SECOND_CONTROLLER,
+        data: '0xdeadbeef',
+        title: 'Not decoded. The call selector is not in the frozen dispatch table.',
+        mustMention: 'is not in the frozen dispatch table',
+      },
       // 0xe4696d83 is Grove's BasinFacet.deposit. It is not wired on the second Controller.
       {
         target: SECOND_CONTROLLER,
         data: '0xe4696d830000000000000000000000000000000000000000000000000000000000000001',
-        name: 'unknown call selector',
-        mustMention: '0xe4696d83',
+        title: 'Not decoded. The call selector is not in the frozen dispatch table.',
+        mustMention: 'The selector in the Call selector row is not in the frozen dispatch table',
       },
       {
         target: '0x0DD65461610Fe5b65cE50A870B10ED0F3d24d8C2',
         data: REAL.withdraw,
-        name: 'unknown Controller',
-        mustMention: '0x0DD65461610Fe5b65cE50A870B10ED0F3d24d8C2',
+        title: 'Not decoded. The tool does not hold a PAU dispatch table for this address.',
+        mustMention: 'is not a PAU Controller that the tool holds a dispatch table for',
       },
-      { target: SECOND_CONTROLLER, data: '0x', name: 'call with no selector', mustMention: SECOND_CONTROLLER },
+      {
+        target: SECOND_CONTROLLER,
+        data: '0x',
+        title: 'Not decoded. The call does not have a 4-byte selector.',
+        mustMention: 'does not have a 4-byte selector',
+      },
     ];
-    for (const { target, data, name, mustMention } of cases) {
+    for (const { target, data, title, mustMention } of cases) {
       const encoded = encodeFunctionData({ abi: CALL_ABI, functionName: 'call', args: [target, data] });
       expect(second.canDecode(SECOND_AGENT, encoded)).toBe(true);
       const decoded = second.decode(encoded);
       const inner = decoded.nested![0]!;
-      expect(inner.name).toBe(name);
+      expect(inner.name).toBe('not decoded');
+      expect(inner.title).toBe(title);
       expect(inner.riskLevel).toBe('high');
       expect(inner.parameters).toEqual([]);
+      expect(inner.target).toBe(target);
       expect(inner.rawCalldata).toBe(data);
+      expect(inner.warnings!.join('\n')).toContain(mustMention);
       expect(decoded.main.riskLevel).toBe('high');
-      expect(decoded.main.warnings!.join('\n')).toContain(mustMention);
+      expect(treeFindings(decoded).high).toEqual([inner]);
     }
   });
 
@@ -799,6 +1037,629 @@ describe('AdministeredAgent.call', () => {
     expect(decoded.main.trailingCalldata).toBeUndefined();
     expect(decoded.nested!.every(call => call.trailingCalldata === undefined)).toBe(true);
     expect(isCallFullyDecoded({ data: REAL_NONCE_23, custom: decoded, decoded: false })).toBe(true);
+  });
+});
+
+/**
+ * The TransferAsset, CCTP and NFAT prime facets on the second Controller,
+ * reported in issue #23. Every payload is synthetic, built from the facet ABI
+ * verified on Sourcify.
+ */
+describe('the TransferAsset, CCTP and NFAT prime facets on the second Controller', () => {
+  const TRANSFER_ASSET_FACET = '0x4DA7608C331b8f135df5b985018933780eCd089D';
+  const CCTP_FACET = '0xADf62692340e46EF90336f2e75ce3b37f1148873';
+  const NFAT_PRIME_FACET = '0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8';
+  const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+  /** Synthetic addresses, not in the token registry. */
+  const DESTINATION = getAddress('0x' + 'ab'.repeat(20));
+  const FACILITY = getAddress('0x' + 'cd'.repeat(20));
+  /** The mint recipient stored for CCTP domain 6, read through getDomainParameters on 2026-12-16. */
+  const DOMAIN_6_RECIPIENT = '0x00000000000000000000000061ee4c5157ac876d1f5132dc6832ac4896f533c9';
+  /** An ERC-20 transfer, used as an opaque subscribe payload. */
+  const PAYLOAD = encodeFunctionData({
+    abi: parseAbi(['function transfer(address to, uint256 amount)']),
+    functionName: 'transfer',
+    args: [DESTINATION, 123n],
+  });
+
+  const second = new PAUAdministeredAgentDecoder({
+    address: SECOND_AGENT,
+    label: 'PAU AdministeredAgent 0x1837505D104F7a6D8b7e19452610B0A3D652EF12',
+    network: 'ethereum',
+  });
+
+  /** Controller calldata: a call selector followed by ABI-encoded arguments. */
+  const wired = (callSelector: string, types: string[], values: unknown[]): Hex =>
+    (callSelector +
+      encodeAbiParameters(
+        types.map(type => ({ type })),
+        values
+      ).slice(2)) as Hex;
+
+  const CALLS = {
+    transferAsset: wired('0x56ebb17a', ['address', 'address', 'uint256'], [USDC, DESTINATION, 5_000_000_000n]),
+    cctpTransfer: wired('0xd82592c1', ['uint256', 'uint32', 'uint64'], [10_000_000_000n, 6, 0n]),
+    setDomainParameters: wired(
+      '0x6969ad0b',
+      ['uint32', 'bytes32', 'uint32', 'uint32'],
+      [6, DOMAIN_6_RECIPIENT, 0, 5]
+    ),
+    subscribe: wired('0xe2f5e974', ['address', 'uint256', 'bytes'], [FACILITY, 10n ** 24n, PAYLOAD]),
+    withdraw: wired('0xba6cfa89', ['address', 'uint256'], [FACILITY, 4n * 10n ** 23n]),
+    collect: wired('0x440a8b3b', ['address', 'uint256', 'uint256'], [FACILITY, 7n, 3n * 10n ** 23n]),
+  } as const;
+
+  const viaBatch = (data: Hex) => {
+    const decoded = second.decode(batchCall([{ target: SECOND_CONTROLLER, data }]));
+    return { decoded, call: decoded.nested![0]! };
+  };
+  const viaCall = (data: Hex) => {
+    const encoded = encodeFunctionData({ abi: CALL_ABI, functionName: 'call', args: [SECOND_CONTROLLER, data] });
+    expect(second.canDecode(SECOND_AGENT, encoded)).toBe(true);
+    const decoded = second.decode(encoded);
+    return { decoded, call: decoded.nested![0]! };
+  };
+
+  it('decodes TransferAssetFacet.transfer and scales the amount by the asset', () => {
+    const { decoded, call } = viaBatch(CALLS.transferAsset);
+    expect(call.signature).toBe('transfer(address,address,uint256)');
+    expect(detail(call, 'Call selector (sent)')).toBe('0x56ebb17a');
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0xbeabacc8');
+    expect(detail(call, 'Facet')).toBe('TransferAssetFacet');
+    expect(detail(call, 'Facet address')).toBe(TRANSFER_ASSET_FACET);
+    expect(detail(call, 'Integration id')).toBe(
+      '0x5452414e534645525f41535345545f4641434554000000000000000000000000 (TRANSFER_ASSET_FACET)'
+    );
+    expect(paramValue(call, 'asset')).toBe(USDC);
+    expect(paramValue(call, 'destination')).toBe(DESTINATION);
+    expect(paramValue(call, 'amount')).toBe('5000000000 = 5,000 USDC');
+    // The facet sends asset from the ALMProxy.
+    expect(call.title).toBe(
+      'The PAU Controller sends 5,000 USDC from the ALMProxy to the address in the Destination row.'
+    );
+    expect(call.rows).toEqual([
+      { label: 'Asset', value: USDC },
+      { label: 'Destination', value: DESTINATION },
+    ]);
+    expect(call.warnings).toEqual([]);
+    expect(call.riskLevel).toBe('medium');
+    expect(decoded.generalWarnings).toBeUndefined();
+  });
+
+  it('leaves a TransferAssetFacet amount unscaled when the asset is not in the registry', () => {
+    const data = wired('0x56ebb17a', ['address', 'address', 'uint256'], [FACILITY, DESTINATION, 42n]);
+    const { call } = viaBatch(data);
+    expect(call.parameters.find(p => p.name === 'amount')!.value).toBe(42n);
+    // amount is denominated in the asset named by parameter 0, which is in the Asset row.
+    expect(call.title).toBe(
+      'The PAU Controller sends 42 raw units of the asset in the Asset row from the ALMProxy to ' +
+        'the address in the Destination row.'
+    );
+    expect(row(call, 'Asset')).toBe(FACILITY);
+  });
+
+  it('decodes CCTPFacet.transfer with the amount in USDC and the recipient not in the call', () => {
+    const { call } = viaBatch(CALLS.cctpTransfer);
+    expect(call.signature).toBe('transfer(uint256,uint32,uint64)');
+    expect(detail(call, 'Call selector (sent)')).toBe('0xd82592c1');
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0xb9bbdcf2');
+    expect(detail(call, 'Facet')).toBe('CCTPFacet');
+    expect(detail(call, 'Facet address')).toBe(CCTP_FACET);
+    expect(detail(call, 'Integration id')).toBe(
+      '0x434354505f464143455400000000000000000000000000000000000000000000 (CCTP_FACET)'
+    );
+    expect(paramValue(call, 'amount')).toBe('10000000000 = 10,000 USDC');
+    expect(paramValue(call, 'destinationDomain')).toBe('6');
+    expect(call.parameters.find(p => p.name === 'feeCapRate')!.value).toBe(0n);
+    // The facet burns USDC from the ALMProxy through CCTP.
+    expect(call.title).toBe(
+      'The PAU Controller burns 10,000 USDC from the ALMProxy through the Cross-Chain Transfer ' +
+        'Protocol (CCTP) to Base (CCTP domain 6).'
+    );
+    expect(row(call, 'Destination domain')).toBe('6 (Base)');
+    expect(row(call, 'Recipient')).toBe(
+      'The call does not carry the recipient. Before signing, read the recipient for Base with ' +
+        'getDomainParameters(6) on the PAU Controller.'
+    );
+    expect(row(call, 'Read selector')).toBe('0x3c7020e9 (getDomainParameters)');
+    expect(row(call, 'Fees')).toBe(
+      'At most 0 basis points of the amount. That is at most 0 USDC for this transfer.'
+    );
+    expect(call.riskLevel).toBe('medium');
+  });
+
+  it('names a CCTP domain that is not on Circle\'s list by its number alone', () => {
+    const data = wired('0xd82592c1', ['uint256', 'uint32', 'uint64'], [10_000_000_000n, 99, 0n]);
+    const { call } = viaBatch(data);
+    expect(call.title).toBe(
+      'The PAU Controller burns 10,000 USDC from the ALMProxy through the Cross-Chain Transfer ' +
+        'Protocol (CCTP) to CCTP domain 99.'
+    );
+    expect(row(call, 'Destination domain')).toBe('99');
+    expect(row(call, 'Recipient')).toBe(
+      'The call does not carry the recipient. Before signing, read the recipient for CCTP domain 99 ' +
+        'with getDomainParameters(99) on the PAU Controller.'
+    );
+  });
+
+  it('states the CCTP fee cap for the whole transfer', () => {
+    // 1,000,000 USDC at 5 basis points. Each burn caps its fee at
+    // burn * 5 / 10000, rounded down, so the total is at most 500 USDC.
+    const data = wired('0xd82592c1', ['uint256', 'uint32', 'uint64'], [1_000_000_000_000n, 6, 5n]);
+    const { call } = viaBatch(data);
+    expect(row(call, 'Fees')).toContain('At most 5 basis points of the amount.');
+    expect(row(call, 'Fees')).toContain('That is at most 500 USDC for this transfer.');
+    expect(call.warnings).toEqual([]);
+  });
+
+  it('rounds the CCTP fee cap down, as the facet does', () => {
+    const data = wired('0xd82592c1', ['uint256', 'uint32', 'uint64'], [19_999n, 6, 5n]);
+    const { call } = viaBatch(data);
+    expect(row(call, 'Fees')).toContain('That is at most 0.000009 USDC for this transfer.');
+  });
+
+  it('decodes CCTPFacet.setDomainParameters with the bytes32 recipient in full', () => {
+    const { decoded, call } = viaBatch(CALLS.setDomainParameters);
+    expect(call.signature).toBe('setDomainParameters(uint32,bytes32,uint32,uint32)');
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0x0f32bb10');
+    expect(paramValue(call, 'destinationDomain')).toBe('6');
+    // The bytes32 in full, as the raw parameter under the details.
+    expect(paramValue(call, 'recipient')).toBe(DOMAIN_6_RECIPIENT);
+    expect(call.parameters.map(p => p.name)).toEqual([
+      'destinationDomain',
+      'recipient',
+      'minFeeCapRate',
+      'maxFeeCapRate',
+    ]);
+    expect(paramValue(call, 'minFeeCapRate')).toBe('0');
+    expect(paramValue(call, 'maxFeeCapRate')).toBe('5');
+    expect(call.title).toBe(
+      'The PAU Controller sets the Cross-Chain Transfer Protocol (CCTP) mint recipient and fee ' +
+        'cap rate bounds for Base (CCTP domain 6).'
+    );
+    // The low 20 bytes, checksummed, as the first row.
+    expect(call.rows![0]).toEqual({
+      label: 'Mint recipient on Base',
+      value: '0x61ee4C5157AC876D1F5132Dc6832AC4896F533C9',
+    });
+    expect(rowLabels(call)).toEqual(['Mint recipient on Base', 'Fee cap rate bounds', 'Effect']);
+    expect(row(call, 'Fee cap rate bounds')).toBe('0 to 5 basis points');
+    expect(row(call, 'Effect')).toBe(
+      'The call does not move funds. Later transfers to Base (CCTP domain 6) mint to this ' +
+        'recipient until another setDomainParameters for Base (CCTP domain 6) replaces it.'
+    );
+    expect(detail(call, 'Role')).toBe('The call requires DEFAULT_ADMIN_ROLE, not ALLOCATOR_ROLE.');
+    expect(call.warnings).toEqual([]);
+    expect(decoded.main.riskLevel).toBe('medium');
+  });
+
+  it('shows only the bytes32 when its high 12 bytes are not zero', () => {
+    const recipient = `0x01${'00'.repeat(11)}61ee4c5157ac876d1f5132dc6832ac4896f533c9`;
+    const data = wired('0x6969ad0b', ['uint32', 'bytes32', 'uint32', 'uint32'], [6, recipient, 0, 5]);
+    const { call } = viaBatch(data);
+    expect(paramValue(call, 'recipient')).toBe(recipient);
+    expect(rowLabels(call)).not.toContain('Mint recipient on Base');
+    expect(row(call, 'Recipient (bytes32)')).toBe(recipient);
+  });
+
+  it('labels the mint recipient of a CCTP domain not on Circle\'s list by number', () => {
+    const data = wired('0x6969ad0b', ['uint32', 'bytes32', 'uint32', 'uint32'], [99, DOMAIN_6_RECIPIENT, 0, 5]);
+    const { call } = viaBatch(data);
+    expect(call.title).toBe(
+      'The PAU Controller sets the Cross-Chain Transfer Protocol (CCTP) mint recipient and fee ' +
+        'cap rate bounds for CCTP domain 99.'
+    );
+    expect(row(call, 'Mint recipient on CCTP domain 99')).toBe('0x61ee4C5157AC876D1F5132Dc6832AC4896F533C9');
+  });
+
+  it('decodes NFATPrimeFacet.subscribe and shows the data payload in full', () => {
+    const { call } = viaBatch(CALLS.subscribe);
+    expect(call.signature).toBe('subscribe(address,uint256,bytes)');
+    expect(detail(call, 'Call selector (sent)')).toBe('0xe2f5e974');
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0xd0804281');
+    expect(detail(call, 'Facet')).toBe('NFATPrimeFacet');
+    expect(detail(call, 'Facet address')).toBe(NFAT_PRIME_FACET);
+    expect(detail(call, 'Integration id')).toBe(
+      '0x4e4641545f5052494d455f464143455400000000000000000000000000000000 (NFAT_PRIME_FACET)'
+    );
+    expect(paramValue(call, 'facility')).toBe(FACILITY);
+    expect(call.parameters.find(p => p.name === 'amount')!.value).toBe(10n ** 24n);
+    // The complete payload, not a prefix, and not decoded as a call.
+    expect(paramValue(call, 'data')).toBe(PAYLOAD);
+    expect(call.rawCalldata).toBe(CALLS.subscribe);
+    expect(call.rows).toEqual([
+      { label: 'Facility', value: FACILITY },
+      { label: 'Data passed to the facility', value: PAYLOAD },
+    ]);
+    // amount counts units of the facility gem token.
+    expect(call.title).toBe(
+      'The PAU Controller subscribes 1000000000000000000000000 raw units of the facility gem ' +
+        'token from the ALMProxy to the facility in the Facility row.'
+    );
+  });
+
+  it('states empty subscribe data as empty', () => {
+    const data = wired('0xe2f5e974', ['address', 'uint256', 'bytes'], [FACILITY, 1n, '0x']);
+    const { call } = viaBatch(data);
+    expect(row(call, 'Data passed to the facility')).toBe('empty');
+  });
+
+  it('keeps NFATPrimeFacet.withdraw apart from AaveFacet.withdraw, which shares its delegate selector', () => {
+    const AAVE_FACET = '0x8CE890A96a193ff2DD4B2eA3C682326F655f6b62';
+    const aaveWithdraw = wired('0xdb42c44d', ['address', 'uint256'], [FACILITY, 1n]);
+    const decoded = second.decode(
+      batchCall([
+        { target: SECOND_CONTROLLER, data: CALLS.withdraw },
+        { target: SECOND_CONTROLLER, data: aaveWithdraw },
+      ])
+    );
+    const [nfat, aave] = decoded.nested!;
+    for (const call of [nfat!, aave!]) {
+      expect(call.signature).toBe('withdraw(address,uint256)');
+      expect(detail(call, 'Delegate selector (executed)')).toBe('0xf3fef3a3');
+    }
+    expect(detail(nfat!, 'Call selector (sent)')).toBe('0xba6cfa89');
+    expect(detail(nfat!, 'Facet')).toBe('NFATPrimeFacet');
+    expect(detail(nfat!, 'Facet address')).toBe(NFAT_PRIME_FACET);
+    expect(nfat!.title).toBe(
+      'The PAU Controller withdraws 400000000000000000000000 raw units of the facility gem token ' +
+        'from the facility in the Facility row.'
+    );
+    expect(rowLabels(nfat!)).toEqual(['Facility']);
+    expect(detail(aave!, 'Facet')).toBe('AaveFacet');
+    expect(detail(aave!, 'Facet address')).toBe(AAVE_FACET);
+    expect(aave!.title).toBe(
+      'The PAU Controller withdraws 1 raw unit of the underlying token of the aToken in the aToken row from Aave.'
+    );
+    expect(aave!.explanation).not.toContain('facility');
+  });
+
+  it('states that an Aave amount counts the underlying token, not the aToken', () => {
+    // IAaveFacet.sol lines 44 and 58: the amount is the underlying asset.
+    const { call } = viaBatch(wired('0x0599d5f2', ['address', 'uint256'], [FACILITY, 5n]));
+    expect(call.signature).toBe('deposit(address,uint256)');
+    expect(detail(call, 'Facet')).toBe('AaveFacet');
+    expect(call.title).toBe(
+      'The PAU Controller deposits 5 raw units of the underlying token of the aToken in the aToken row into Aave.'
+    );
+    expect(row(call, 'aToken')).toBe(FACILITY);
+  });
+
+  it('decodes NFATPrimeFacet.collect with tokenId as a bare identifier', () => {
+    const { call } = viaBatch(CALLS.collect);
+    expect(call.signature).toBe('collect(address,uint256,uint256)');
+    expect(detail(call, 'Delegate selector (executed)')).toBe('0xacc10f11');
+    expect(call.parameters.find(p => p.name === 'tokenId')!.value).toBe(7n);
+    expect(call.parameters.find(p => p.name === 'amount')!.value).toBe(3n * 10n ** 23n);
+    expect(call.title).toBe(
+      'The PAU Controller collects 300000000000000000000000 raw units of the facility gem token ' +
+        'from NFAT position 7.'
+    );
+    expect(rowLabels(call)).toEqual(['Facility']);
+    expect(call.explanation).not.toContain('tokenId counts');
+  });
+
+  it('decodes each rendered function through AdministeredAgent.call as a batch of one', () => {
+    const expected: Record<keyof typeof CALLS, string> = {
+      transferAsset: 'transfer(address,address,uint256)',
+      cctpTransfer: 'transfer(uint256,uint32,uint64)',
+      setDomainParameters: 'setDomainParameters(uint32,bytes32,uint32,uint32)',
+      subscribe: 'subscribe(address,uint256,bytes)',
+      withdraw: 'withdraw(address,uint256)',
+      collect: 'collect(address,uint256,uint256)',
+    };
+    for (const [key, data] of Object.entries(CALLS) as Array<[keyof typeof CALLS, Hex]>) {
+      const { decoded, call } = viaCall(data);
+      expect(decoded.main.signature).toBe('call(address,bytes)');
+      expect(decoded.nested).toHaveLength(1);
+      expect(call.signature).toBe(expected[key]);
+      expect(call.target).toBe(SECOND_CONTROLLER);
+      expect(call.rawCalldata).toBe(data);
+      expect(detail(call, 'ETH value')).toBe(
+        'AdministeredAgent.call forwards the ETH value of the call to the agent in full. The calldata does not carry the amount.'
+      );
+      expect(call.riskLevel).toBe('medium');
+      expect(decoded.generalWarnings).toBeUndefined();
+      expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat)).toHaveLength(1);
+      expect(isCallFullyDecoded({ data: encodeCall(data), custom: decoded, decoded: false })).toBe(true);
+    }
+  });
+
+  it('decodes all six in one batchCall with a single frozen-table caveat', () => {
+    const decoded = second.decode(
+      batchCall(Object.values(CALLS).map(data => ({ target: SECOND_CONTROLLER, data })))
+    );
+    expect(decoded.nested!.map(call => call.name)).toEqual([
+      'transfer',
+      'transfer',
+      'setDomainParameters',
+      'subscribe',
+      'withdraw',
+      'collect',
+    ]);
+    expect(decoded.main.riskLevel).toBe('medium');
+    expect(decoded.generalWarnings).toBeUndefined();
+    expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat)).toHaveLength(1);
+  });
+
+  it('decodes a new view selector through the generic table entry, at low risk', () => {
+    // usdc() on CCTPFacet, call selector 0x3520c914.
+    const { call } = viaBatch('0x3520c914');
+    expect(call.signature).toBe('usdc()');
+    expect(call.title).toBe('The PAU Controller calls the usdc function.');
+    expect(detail(call, 'Facet')).toBe('CCTPFacet');
+    expect(detail(call, 'Facet address')).toBe(CCTP_FACET);
+    expect(call.parameters).toEqual([]);
+    expect(call.riskLevel).toBe('low');
+  });
+
+  it('rates a view with trailing bytes medium, so the verdict counts it', () => {
+    // usdc() on CCTPFacet, call selector 0x3520c914, with one extra byte.
+    const { decoded, call } = viaBatch('0x3520c914ab');
+    expect(call.trailingCalldata).toBe('0xab');
+    expect(call.riskLevel).toBe('medium');
+    expect(call.warnings!.join('\n')).toMatch(/Extra calldata/);
+    expect(treeFindings(decoded).medium).toEqual([call]);
+    expect(isCallFullyDecoded({ data: encodeCall('0x3520c914ab'), custom: decoded, decoded: false })).toBe(false);
+  });
+
+  it('marks trailing bytes inside a forwarded subscribe', () => {
+    const data = encodeCall(`${CALLS.subscribe}ff` as Hex);
+    const decoded = second.decode(data);
+    expect(decoded.main.trailingCalldata).toBeUndefined();
+    expect(decoded.nested![0]!.trailingCalldata).toBe('0xff');
+    expect(isCallFullyDecoded({ data, custom: decoded, decoded: false })).toBe(false);
+  });
+
+  it('refuses a non-canonical TransferAssetFacet.transfer as a re-encode mismatch', () => {
+    // The destination word carries a non-zero byte above its 20-byte address.
+    // The decoder reads the low 20 bytes, so the decoded call re-encodes to
+    // different bytes than the calldata.
+    const canonical = CALLS.transferAsset.slice(10);
+    const dirty = `0x56ebb17a${canonical.slice(0, 64)}01${canonical.slice(66)}` as Hex;
+    const { decoded, call } = viaBatch(dirty);
+    expect(call.riskLevel).toBe('high');
+    expect(call.warnings!.join('\n')).toContain('DECODED DATA DOES NOT MATCH RAW CALLDATA');
+    expect(decoded.main.riskLevel).toBe('high');
+    expect(decoded.generalWarnings!.join('\n')).toContain('DECODED DATA DOES NOT MATCH RAW CALLDATA');
+  });
+
+  it('still flags the Controller call in a one-layer decoding of call, for an agent no decoder covers', () => {
+    // The Safe API decodes AdministeredAgent.call as (address, bytes). The
+    // forwarded-call rule applies to that one-layer decoding and names the
+    // Controller call in full. The PAU decoder replaces it for a registered
+    // agent, and shows the subscribe payload in full as a decoded argument.
+    const calls = findForwardedCalls([
+      { name: 'target', type: 'address', value: SECOND_CONTROLLER },
+      { name: 'data', type: 'bytes', value: CALLS.subscribe },
+    ]);
+    expect(calls).toEqual([
+      {
+        param: 'data',
+        index: null,
+        path: 'data',
+        target: SECOND_CONTROLLER,
+        selector: '0xe2f5e974',
+        calldata: CALLS.subscribe,
+      },
+    ]);
+  });
+
+  it('counts no finding for a decoded PAU batch, so the verdict shows zero warnings', () => {
+    // The UI verdict and the CLI verdict both count treeFindings. The frozen
+    // table note is on the batch, and the CLI prints it, but it is not a finding.
+    const decoded = second.decode(
+      batchCall(Object.values(CALLS).map(data => ({ target: SECOND_CONTROLLER, data })))
+    );
+    expect(decoded.main.warnings!.filter(isPauFrozenTableCaveat)).toHaveLength(1);
+    expect(treeFindings(decoded)).toEqual({ high: [], medium: [] });
+    expect(hasOwnFinding(decoded.main)).toBe(false);
+  });
+
+  it('still counts a real finding beside the frozen table note', () => {
+    const decoded = second.decode(
+      batchCall([
+        { target: SECOND_CONTROLLER, data: CALLS.transferAsset },
+        { target: SECOND_CONTROLLER, data: setMaxExchangeRate(OSERO_VAULT, 10n ** 18n, 0n) },
+      ])
+    );
+    const findings = treeFindings(decoded);
+    expect(findings.high).toEqual([]);
+    // The warning stays on the call. The batch does not copy it, so it counts once.
+    expect(findings.medium.map(call => call.name)).toEqual(['setMaxExchangeRate']);
+  });
+
+  /** AdministeredAgent.call(SECOND_CONTROLLER, data). */
+  function encodeCall(data: Hex): Hex {
+    return encodeFunctionData({ abi: CALL_ABI, functionName: 'call', args: [SECOND_CONTROLLER, data] });
+  }
+});
+
+/**
+ * Every state-changing facet function in the frozen tables, decoded with
+ * placeholder arguments. Each must get a title of its own, not the generic
+ * one, and every title and row must follow the plain-language rules.
+ */
+describe('the plain-language output of every wired facet function', () => {
+  /** A placeholder value for one ABI parameter. */
+  const placeholder = (param: AbiParameter): unknown => {
+    if (param.type === 'address') return '0x1111111111111111111111111111111111111111';
+    if (param.type === 'bool') return false;
+    if (param.type === 'bytes') return '0x1234';
+    if (param.type === 'bytes32') return `0x${'00'.repeat(12)}${'22'.repeat(20)}`;
+    if (param.type.startsWith('uint')) return param.type === 'uint256' || param.type === 'uint128' || param.type === 'uint64' ? 7n : 7;
+    if (param.type.startsWith('int')) return -7;
+    if (param.type === 'tuple') {
+      const components = 'components' in param ? param.components : [];
+      return Object.fromEntries(components.map(component => [component.name, placeholder(component)]));
+    }
+    throw new Error(`no placeholder for ${param.type}`);
+  };
+
+  const wires = PAU_DISPATCH_TABLES.flatMap(table =>
+    table.wires
+      .filter(wire => wire.stateMutability !== 'view' && wire.stateMutability !== 'pure')
+      .map(wire => ({ table, wire }))
+  );
+
+  it('covers the state-changing functions of both Controllers', () => {
+    expect(new Set(wires.map(({ wire }) => `${wire.facetName}.${wire.signature}`)).size).toBe(28);
+  });
+
+  for (const { table, wire } of wires) {
+    it(`${wire.facetName}.${wire.signature} on ${table.controller}`, () => {
+      const data = (wire.callSelector +
+        encodeAbiParameters(wire.abi.inputs, wire.abi.inputs.map(placeholder) as never).slice(2)) as Hex;
+      const decoded = decoder.decode(batchCall([{ target: table.controller, data }]));
+      const call = decoded.nested![0]!;
+      expect(call.name).toBe(wire.abi.name);
+      expect(call.location).toBe('Call 1');
+      expect(call.title).toMatch(/^(The PAU Controller|The call to) .+\.$/);
+      expect(call.title).not.toMatch(/calls the \w+ function/);
+      // A title never carries a hex address. A selector-free title carries no hex at all.
+      expect(call.title).not.toMatch(/0x[0-9a-fA-F]{40}/);
+      expect(call.title).not.toMatch(/0x[0-9a-fA-F]/);
+      // The routing facts are in the details only.
+      expect(detail(call, 'Call selector (sent)')).toBe(wire.callSelector);
+      expect(detail(call, 'Delegate selector (executed)')).toBe(wire.delegateSelector);
+      expect(detail(call, 'Facet address')).toBe(wire.facet);
+      const text = [
+        decoded.main.title,
+        ...decoded.main.warnings!,
+        call.title,
+        ...(call.rows ?? []).flatMap(r => [r.label, r.value]),
+        ...(call.detailRows ?? []).flatMap(r => [r.label, r.value]),
+        ...(call.warnings ?? []),
+      ].join('\n');
+      expect(text).not.toContain('—');
+      expect(text).not.toContain('…');
+      expect(text).not.toMatch(/WARNING|DO NOT|!/);
+      expect(text).not.toMatch(/\b1 raw units\b/);
+    });
+  }
+});
+
+/**
+ * A PAU batch inside an embedded Safe execTransaction. The live dispatch
+ * check runs only for the transaction's own call and for MultiSend entries,
+ * so it does not cover this batch. The batch node must keep the frozen-table
+ * note, and the web UI shows it on that card.
+ */
+describe('a PAU batch inside an embedded Safe transaction', () => {
+  for (const d of createPauAgentDecoders()) {
+    if (!decoderRegistry.getDecoder(d.contractAddress, 'ethereum')) decoderRegistry.register(d);
+  }
+  const OTHER_SAFE = '0x4444444444444444444444444444444444444444';
+  const inner = batchCall([
+    { target: SECOND_CONTROLLER, data: '0xa5b7e02d00000000000000000000000000000000000000000000000000000de0b6b3a7640000' },
+  ]);
+  const exec = encodeFunctionData({
+    abi: SAFE_EXEC_TRANSACTION_ABI,
+    functionName: 'execTransaction',
+    args: [SECOND_AGENT, 0n, inner, 0, 0n, 0n, 0n, '0x0000000000000000000000000000000000000000', '0x0000000000000000000000000000000000000000', '0x'],
+  });
+
+  it('adds the Sender row when the title points to it', () => {
+    // An executor that is not the Safe and not in the registry.
+    const executor = '0x6666666666666666666666666666666666666666';
+    const decoded = decodeBuiltIn(SECOND_AGENT as Address, inner, 'ethereum', {
+      executor,
+      safe: '0x5555555555555555555555555555555555555555',
+    })!;
+    expect(decoded.main.title).toBe(
+      'The address in the Sender row sends 1 call through the Sky Parallelized Allocation Unit (PAU) AdministeredAgent.'
+    );
+    expect(decoded.main.rows).toEqual([{ label: 'Sender', value: executor }]);
+  });
+
+  it('names the Safe without a Sender row', () => {
+    const safe = '0x5555555555555555555555555555555555555555';
+    const decoded = decodeBuiltIn(SECOND_AGENT as Address, inner, 'ethereum', { executor: safe, safe })!;
+    expect(decoded.main.title).toMatch(/^The Safe sends 1 call/);
+    expect(decoded.main.rows ?? []).toEqual([]);
+  });
+
+  it('adds the embedded PAU call to the live check targets, under its own key', () => {
+    // The outer call is not a call to the agent.
+    expect(pauVerificationTargets(OTHER_SAFE, exec)).toEqual([]);
+    expect(pauEmbeddedCalls(exec)).toEqual([{ index: 0, to: SECOND_AGENT, data: inner }]);
+    expect(pauKeyedVerificationTargets('top', OTHER_SAFE, exec)).toEqual([
+      {
+        key: 'top/embedded/0',
+        target: { controller: SECOND_CONTROLLER, callSelectors: ['0xa5b7e02d'] },
+      },
+    ]);
+  });
+
+  it('adds each PAU entry of an embedded MultiSend batch, by entry index', () => {
+    const other = batchCall([
+      { target: SECOND_CONTROLLER, data: '0xd82592c1000000000000000000000000000000000000000000000000000000e8d4a5100000000000000000000000000000000000000000000000000000000000000000060000000000000000000000000000000000000000000000000000000000000005' },
+    ]);
+    const entry = (to: string, data: Hex) =>
+      encodePacked(['uint8', 'address', 'uint256', 'uint256', 'bytes'], [0, to as Address, 0n, BigInt(size(data)), data]).slice(2);
+    const packed = `0x${entry(SECOND_AGENT, inner)}${entry('0x6B175474E89094C44Da98b954EedeAC495271d0F', '0x18160ddd')}${entry(SECOND_AGENT, other)}` as Hex;
+    const multiSend = encodeFunctionData({
+      abi: parseAbi(['function multiSend(bytes transactions)']),
+      functionName: 'multiSend',
+      args: [packed],
+    });
+    const batchExec = encodeFunctionData({
+      abi: SAFE_EXEC_TRANSACTION_ABI,
+      functionName: 'execTransaction',
+      args: [
+        '0x40A2aCCbd92BCA938b02010E17A5b8929b49130D',
+        0n,
+        multiSend,
+        1,
+        0n,
+        0n,
+        0n,
+        '0x0000000000000000000000000000000000000000',
+        '0x0000000000000000000000000000000000000000',
+        '0x',
+      ],
+    });
+    expect(pauEmbeddedCalls(batchExec).map(call => call.index)).toEqual([0, 2]);
+    const targets = pauKeyedVerificationTargets('3', OTHER_SAFE, batchExec);
+    expect(targets).toEqual([
+      { key: '3/embedded/0', target: { controller: SECOND_CONTROLLER, callSelectors: ['0xa5b7e02d'] } },
+      { key: '3/embedded/2', target: { controller: SECOND_CONTROLLER, callSelectors: ['0xd82592c1'] } },
+    ]);
+    // One getDispatches call for the Controller, with both selectors.
+    expect(mergePauVerificationTargets(targets.map(item => item.target))).toEqual([
+      { controller: SECOND_CONTROLLER, callSelectors: ['0xa5b7e02d', '0xd82592c1'] },
+    ]);
+    // The decoded execTransaction node has the entries as children, in the same order.
+    const decoded = decodeBuiltIn(OTHER_SAFE as Address, batchExec, 'ethereum', {
+      safe: '0x5555555555555555555555555555555555555555',
+    })!;
+    expect(decoded.nested![0]!.target).toBe(SECOND_AGENT);
+    expect(decoded.nested![0]!.rawCalldata).toBe(inner);
+    expect(decoded.nested![2]!.rawCalldata).toBe(other);
+  });
+
+  it('does not go into a second embedded Safe transaction', () => {
+    const outer = encodeFunctionData({
+      abi: SAFE_EXEC_TRANSACTION_ABI,
+      functionName: 'execTransaction',
+      args: [OTHER_SAFE, 0n, exec, 0, 0n, 0n, 0n, '0x0000000000000000000000000000000000000000', '0x0000000000000000000000000000000000000000', '0x'],
+    });
+    expect(pauEmbeddedCalls(outer)).toEqual([]);
+    expect(pauKeyedVerificationTargets('top', '0x5555555555555555555555555555555555555555', outer)).toEqual([]);
+  });
+
+  it('keeps the frozen-table note on the PAU batch node, which is not a finding', () => {
+    const decoded = decodeBuiltIn(OTHER_SAFE as Address, exec, 'ethereum', {
+      safe: '0x5555555555555555555555555555555555555555',
+    })!;
+    const pau = [decoded.main, ...(decoded.nested ?? [])]
+      .flatMap(function walk(node): DecodedFunction[] {
+        return [node, ...(node.children ?? []).flatMap(walk)];
+      })
+      .find(node => node.name === 'batchCall')!;
+    expect(pau.title).toMatch(/sends 1 call through the Sky Parallelized Allocation Unit \(PAU\) AdministeredAgent\.$/);
+    expect(pau.warnings!.filter(isPauFrozenTableCaveat)).toHaveLength(1);
+    expect(hasOwnFinding(pau)).toBe(false);
   });
 });
 

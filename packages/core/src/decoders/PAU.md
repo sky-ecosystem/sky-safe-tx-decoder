@@ -63,6 +63,9 @@ returned bytecode for every address, and each matched on Sourcify.
 | USDSFacet | `0x1221CC4B85Ab260660aD21C2829e0EB516dffBc7` |
 | PSMFacet | `0xE4A5dAc768a310cc2316f258901b32E499653064` |
 | ERC4626Facet | `0x1dCA18608c89174181153E786778705b4A0E1a06` |
+| CCTPFacet | `0xADf62692340e46EF90336f2e75ce3b37f1148873` |
+| TransferAssetFacet | `0x4DA7608C331b8f135df5b985018933780eCd089D` |
+| NFATPrimeFacet | `0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8` |
 
 The AdministeredAgent forwards to any target. It reaches this Controller because it holds this Controller's allocator role. Read on 2026-10-16:
 
@@ -124,9 +127,9 @@ appear in that ABI. Proxy resolution does not help: this is not an EIP-1967 prox
 
 `call` was not decoded before. Safe `0x3dE688267Cf099307aBdd85F64D8efe03D0b2b26` uses it in 7 of its 27 transactions: nonces 2, 3 and 4 (AaveFacet) and 22 to 25 (PSMFacet and ERC4626Facet). In those transactions the Safe API decoded the outer `call(address,bytes)` and left the Controller call as opaque `bytes`. That decoding re-encodes exactly, so the tool counted the call as decoded, and the security analysis does not read decodings. The CLI printed "No security risks detected" and the web UI showed no warning.
 
-An unrecognised Controller call through `call` now reaches the same state as in a `batchCall`: a selector the frozen table does not hold, a Controller with no table, or a call with no selector renders as undecodable with `riskLevel: 'high'`, and its warning is lifted onto the outer call. A forwarder that no custom decoder covers, such as an AdministeredAgent at an unregistered address, gets the generic "Not decoded" notice for its forwarded calldata (`packages/core/src/utils/forwarded-calls.ts`).
+An unrecognised Controller call through `call` now reaches the same state as in a `batchCall`: a selector the frozen table does not hold, a Controller with no table, or a call with no selector renders as `Not decoded` with `riskLevel: 'high'`. Its warning stays on the call, and the outer call is rated high. A forwarder that no custom decoder covers, such as an AdministeredAgent at an unregistered address, gets the generic "Not decoded" notice for its forwarded calldata (`packages/core/src/utils/forwarded-calls.ts`).
 
-`call` forwards `msg.value` (`AdministeredAgent.sol`: `Address.functionCallWithValue(target, data, msg.value)`). That amount is not in the calldata, so the ETH value bullet names its source instead of a number. The value appears on the transaction line above the decoding.
+`call` forwards `msg.value` (`AdministeredAgent.sol`: `Address.functionCallWithValue(target, data, msg.value)`). That amount is not in the calldata, so the ETH value detail row names its source instead of a number. The value appears on the transaction line above the decoding.
 
 ## The frozen dispatch table
 
@@ -197,22 +200,47 @@ The first wiring after that measurement is also additive. Controller `0x24169Afb
 
 No existing call selector changed. The daily monitor reported the 20 new selectors as issue #12, observed at block 26181973. The `PSM_FACET` wires are identical to Grove's: the same 11 call selectors, delegate selectors and facet.
 
+The next two wirings on the same Controller are also additive. Both were located by reading `integrations()` at historical blocks, then `eth_getLogs` on the one block where the result changed.
+
+| Block | Date | Transaction | Sender | To | Log index | Integration id | Facet | Wires |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 26478415 | 2026-11-23 | `0x89917ed58d938688197cae4b9c9d4b2514f0ea2a11059530a8102c6fffcf91d9` | `0x39C9fb0257C054609DE6ea4f68391f072B860de3` | StarGuardJob `0xB18d211fA69422a9A848B790C5B4a3957F7Aa44E` | 471 | `0x434354505f464143455400000000000000000000000000000000000000000000` (`CCTP_FACET`) | `0xADf62692340e46EF90336f2e75ce3b37f1148873` | 10 |
+| 26594622 | 2026-12-09 | `0x839f506082287028c4f2c94b679cd4bf963cb5408031470b07bee6f6b59ca3ba` | `0xdC77bc261D3E890FaA53c8910cD85173d9fb926d` | `0x5aF5194B4b0909eB978e3Cf1e25333852277f07D` | 540 | `0x5452414e534645525f41535345545f4641434554000000000000000000000000` (`TRANSFER_ASSET_FACET`) | `0x4DA7608C331b8f135df5b985018933780eCd089D` | 3 |
+| 26594622 | 2026-12-09 | `0x839f506082287028c4f2c94b679cd4bf963cb5408031470b07bee6f6b59ca3ba` | `0xdC77bc261D3E890FaA53c8910cD85173d9fb926d` | `0x5aF5194B4b0909eB978e3Cf1e25333852277f07D` | 542 | `0x4e4641545f5052494d455f464143455400000000000000000000000000000000` (`NFAT_PRIME_FACET`) | `0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8` | 7 |
+
+- No existing call selector changed in either transaction.
+- The daily monitor reported the 10 `CCTP_FACET` selectors as issue #19. It reported all 20 as issue #23, observed at block 26598148.
+- The 2026-11-23 transaction also emitted `CCTPDomainParametersSet` from the Controller at log index 472. It sets CCTP domain 6 to mint recipient `0x00000000000000000000000061ee4c5157ac876d1f5132dc6832ac4896f533c9`. `getDomainParameters(6)`, read through call selector `0x3c7020e9` on 2026-12-16, returns that recipient with both fee cap rates 0.
+- What `0x5aF5194B4b0909eB978e3Cf1e25333852277f07D` is was not determined.
+
 ## Verification behaviour
 
-`pau-verify.ts` runs ONE `eth_call` to `Controller.getDispatches(bytes4[])` with exactly the
+`pau-verify.ts` runs ONE `eth_call` per Controller to `Controller.getDispatches(bytes4[])` with exactly the
 call selectors present in the transaction, and compares the answer to the frozen entries.
+
+The check covers these calls to a PAU AdministeredAgent:
+
+- the transaction's own call;
+- a MultiSend entry;
+- a call of an embedded Safe transaction: an `execTransaction`, as the transaction's own call or as a MultiSend entry, whose inner call, or an entry of whose inner MultiSend batch, goes to an AdministeredAgent.
+
+`pauKeyedVerificationTargets` returns the Controllers and call selectors of one call, by key. `pauEmbeddedCalls` reads the embedded calls from the `execTransaction` calldata. `mergePauVerificationTargets` joins the selectors of every call into one target per Controller. `pauVerificationFor` gives each call the part of the answer that concerns its own selectors. Each covered call has its own outcome.
 
 | Case | Condition | Behaviour |
 | --- | --- | --- |
-| verified | every frozen entry matches the chain | The decoding renders. No banner renders. |
-| unavailable | no RPC, no network, a malformed answer, or a wrong-length answer | The decoding renders. A banner states the table was frozen at block N on DATE and was not verified this session, and names the read that settles it. |
-| mismatch | at least one frozen entry differs | The decoding is **withheld**. A high-risk block states that the on-chain mapping differs, shows the frozen and on-chain facet and delegate selector in full, and shows the raw calldata. |
+| verified | every frozen entry for the call matches the chain | The decoding renders. No banner renders. The card does not show the frozen-table note. |
+| unavailable | no RPC, no network, a malformed answer, a wrong-length answer, or no frozen entry among the call selectors | The decoding renders. A banner above the card shows the frozen-table note. Its Details show the Controller, the frozen block and each call selector, in full, as rows. |
+| mismatch | at least one frozen entry for the call differs | The decoding is **withheld**. A high-risk block states that the on-chain mapping differs, shows the frozen and on-chain facet and delegate selector in full, and shows the raw calldata. The review summary counts one high entry for the call. |
+
+The `getDispatches` call has a time limit of 10 seconds (`PAU_DISPATCH_CHECK_TIMEOUT_MS`). When the RPC endpoint does not answer in that time, the outcome is unavailable.
 
 A transport problem never produces a mismatch. A mismatch banner that fires on a network
 hiccup is a banner a signer learns to ignore.
 
+The check goes one level of embedded Safe transaction deep. A PAU call inside a Safe transaction that is itself inside an embedded Safe transaction is not covered. Its card shows the frozen-table note.
+
 The check runs in the web UI only. **The CLI is permanently in the `unavailable` case**, and
-the decoder's own explanation always states the frozen block and that it was not verified.
+every decoding carries the frozen-table note.
 
 ## Max slippage
 
@@ -238,6 +266,15 @@ value that is strict, and reads `0` as maximum safety.
 | --- | --- | --- |
 | `UniswapV3Facet` | pool | `addLiquidity`, `removeLiquidity` |
 | `AaveFacet` | aToken market | `deposit` |
+
+The decoder states this scope in an Applies to row: `addLiquidity and removeLiquidity in this pool. Not swaps.` for Uniswap and `deposit into this aToken.` for Aave.
+
+For the value 0, the Max slippage row reads `0` and the title says `0, the unset state`. A medium warning states which operations revert. The source lines are:
+
+| Facet | Warning | Source |
+| --- | --- | --- |
+| `AaveFacet` | `With max slippage 0, deposits through the Controller revert.` | `AaveFacet.sol` lines 100-102. `withdraw` does not read the value. |
+| `UniswapV3Facet` | `With max slippage 0, addLiquidity and removeLiquidity through the Controller revert.` | `UniswapV3Facet.sol` lines 364 and 668 (`addLiquidity`), 438 and 897 (`removeLiquidity`). `swap` does not read the value. |
 
 `UniswapV3Facet.swap` is **not** bounded by max slippage. The facet bounds it by
 `maxTickDelta` against the TWAP and by the caller's own minimum output.
@@ -269,11 +306,67 @@ Two readings of the stored value fail.
 - The value counts raw asset units per raw share unit, times 1e36. It equals 1e36 at one asset per share only when the vault and its asset have the same decimals. The vault `0x802148D518A6De2aF866f9A61ffB5e5C39156dB2` has 18-decimal shares over USDC (6 decimals). One USDC per share is `1e36 * 1e6 / 1e18 = 1e24`.
 - A stored 0 is not "no cap". A deposit with a non-zero computed rate reverts, so 0 blocks deposits into that vault.
 
-The decoder renders the arguments as decoded and states the stored value in full: `Stores a max exchange rate of 1e36 * maxExpectedAssets / shares = N, rounded down.` It warns on `maxExpectedAssets` 0 and on `shares` 0.
+The decoder states the stored value in full in the title. A Stored rate row appears only for the two special cases, `maxExpectedAssets` 0 and `shares` 0, and each has a warning.
 
 Live value read through the second Controller's wired `getMaxExchangeRate` call selector `0x9d6e4747` on 2026-10-16: vault `0x802148D518A6De2aF866f9A61ffB5e5C39156dB2` returns `2000000000000000000000000`, which is 2 USDC per share. It was set in the wiring transaction `0x8d5df19c9ba9da856ac5cf7ff7455ba898a077615145b69f2fb0b08ee5be02d4` (event `ERC4626MaxExchangeRateSet`).
 
-The AdministeredAgent holds `ALLOCATOR_ROLE` only (see **The second Controller**). A `setMaxExchangeRate` sent through it reverts unless the agent is given `DEFAULT_ADMIN_ROLE`. The decoder still decodes it, and the function note names the required role.
+The AdministeredAgent holds `ALLOCATOR_ROLE` only (see **The second Controller**). A `setMaxExchangeRate` sent through it reverts unless the agent is given `DEFAULT_ADMIN_ROLE`. The decoder still decodes it, and a Role row under the details names the required role.
+
+## TransferAsset, CCTP and NFAT prime facets
+
+The facts each call's title and rows state, and where they come from. Paths are relative to the verified source of each facet (see **Facet provenance**).
+
+`TransferAssetFacet.transfer(address asset, address destination, uint256 amount)`:
+
+| Fact | Source |
+| --- | --- |
+| The proxy calls `asset.transfer(destination, amount)` | `TransferAssetFacet.sol` lines 44-47 |
+| `amount` counts units of `asset`, in its native decimals | `ITransferAssetFacet.sol` line 33 |
+| The rate limit is keyed by `asset` and `destination` | `TransferAssetFacet.sol` lines 42, 62-69 |
+| The caller must hold `ALLOCATOR_ROLE` | `TransferAssetFacet.sol` line 40 |
+
+`CCTPFacet.transfer(uint256 amount, uint32 destinationDomain, uint64 feeCapRate)`:
+
+| Fact | Source |
+| --- | --- |
+| `amount` counts USDC, 6 decimals. The token is the facet's immutable `usdc` | `ICCTPFacet.sol` line 77, `CCTPFacet.sol` lines 89, 158 |
+| The mint recipient is read from storage for `destinationDomain`, not from the call | `CCTPFacet.sol` lines 147-149 |
+| `feeCapRate` is in basis points. 10000 is 100% | `CCTPFacet.sol` line 70, `ICCTPFacet.sol` line 79 |
+| `destinationDomain` is a CCTP domain identifier | `ICCTPFacet.sol` line 78 |
+| A transfer above the per-message burn limit is split into several burns | `CCTPFacet.sol` lines 160-171 |
+| Each burn caps its fee at `burn * feeCapRate / 10000`, rounded down. The caps of all burns add up to at most `amount * feeCapRate / 10000` | `CCTPFacet.sol` line 166 |
+
+The decoder states the fee cap for the call in full in a Fees row: `At most N basis points of the amount. That is at most Y USDC for this transfer.` A Recipient row tells a signer to read the recipient before signing: `The call does not carry the recipient. Before signing, read the recipient for Base with getDomainParameters(6) on the PAU Controller.` A Read selector row holds the call selector of `getDomainParameters(uint32)` on the same Controller and facet.
+
+The decoder names a CCTP domain from Circle's official list, https://developers.circle.com/cctp/supported-domains, section "Domain identifiers", read on 2026-12-17 (`CCTP_DOMAIN_NAMES` in `pau-common.ts`). Domain 6 renders as `Base (CCTP domain 6)` in a title and `6 (Base)` in the Destination domain row. A domain not on the list renders as `CCTP domain N` in a title and `N` in the row. The list holds only the domains in that table. Circle lists Noble, domain 4, as CCTP V1 only. CCTPFacet calls the CCTP V2 `depositForBurn` (`CCTPFacet.sol` lines 16-23), so domain 4 is not on the list.
+
+`CCTPFacet.setDomainParameters(uint32 destinationDomain, bytes32 recipient, uint32 minFeeCapRate, uint32 maxFeeCapRate)`:
+
+| Fact | Source |
+| --- | --- |
+| It stores the recipient and both fee cap rates for the domain. It moves no funds | `CCTPFacet.sol` lines 124-128 |
+| A later call for the same domain replaces them | `CCTPFacet.sol` lines 124-128 |
+| The stored field is `mintRecipient` | `ICCTPFacet.sol` lines 18-22 |
+| `recipient` is a bytes32-encoded address that receives minted USDC | `ICCTPFacet.sol` line 64 |
+| Both fee cap rates are in basis points | `ICCTPFacet.sol` lines 65-66 |
+| A zero recipient, a minimum above the maximum, or a maximum of 10000 or more reverts | `CCTPFacet.sol` lines 119-122 |
+| The caller must hold `DEFAULT_ADMIN_ROLE`, not `ALLOCATOR_ROLE` | `CCTPFacet.sol` line 117 |
+
+The decoder reads an address from `recipient` one way only. When the high 12 bytes are zero, it shows the low 20 bytes as a checksummed address in a `Mint recipient on Base` row (or `on CCTP domain N`), with its address-book result, and keeps the bytes32 in the details. When they are not zero, it shows the bytes32 in a Recipient (bytes32) row. It does not read any other encoding. The title and the Effect row name the domain as the transfer does. A Role row under the details names `DEFAULT_ADMIN_ROLE`.
+
+`NFATPrimeFacet` `subscribe(address facility, uint256 amount, bytes data)`, `withdraw(address facility, uint256 amount)` and `collect(address facility, uint256 tokenId, uint256 amount)`:
+
+| Fact | Source |
+| --- | --- |
+| Every `amount` counts units of the facility's gem token, which the facet reads as `facility.gem()` at execution | `NFATPrimeFacet.sol` lines 58, 85, 108; `INFATPrimeFacet.sol` lines 50, 58, 67 |
+| `subscribe`: the ALMProxy calls `facility.subscribe(amount, data)`, with `data` unchanged | `NFATPrimeFacet.sol` line 64 |
+| `data` is an arbitrary subscribe payload | `INFATPrimeFacet.sol` line 59 |
+| `withdraw` and `collect` revert on `amount` 0 | `NFATPrimeFacet.sol` lines 82, 105 |
+| All three require `ALLOCATOR_ROLE` | `NFATPrimeFacet.sol` lines 55, 80, 103 |
+
+The decoder shows every byte of `data` in a Data passed to the facility row. For empty `data`, the row reads `empty`. It does not decode it. The forwarded-call rule (`packages/core/src/utils/forwarded-calls.ts`) applies to one-layer decodings only. A custom decoding such as this one does not run it, as for every other custom decoder.
+
+The CCTP token and messenger addresses were read through the second Controller's wired views on 2026-12-16: `usdc()` at call selector `0x3520c914` returns `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`, and `cctp()` at call selector `0xf9b8d11c` returns `0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d`.
 
 ## Amount denomination
 
@@ -293,6 +386,9 @@ signature, because facet function names collide.
 | `ERC4626Facet.withdraw(address,uint256,uint256)` | parameter 0 | `maxSharesIn` counts shares of the vault `token` |
 | `ERC4626Facet.redeem(address,uint256,uint256)` | parameter 0 | `shares` counts shares of the vault `token` |
 | `ERC4626Facet.setMaxExchangeRate(address,uint256,uint256)` | parameter 0 | `shares` counts shares of the vault `token` |
+| `TransferAssetFacet.transfer(address,address,uint256)` | parameter 0 | `amount` counts units of `asset` |
+| `UniswapV3Facet.swap(address,address,uint256,uint256,uint24)` | parameter 1 | `amountIn` counts units of `tokenIn` (`UniswapV3Facet.sol` lines 322-338) |
+| `CCTPFacet.transfer(uint256,uint32,uint64)` | USDC, 6 | `amount` is USDC, 6-decimal precision |
 
 The two Basin entries denominate against **parameter 1**, which is `asset`. Parameter 0 is the
 Basin. The signature is `deposit(address basin, address asset, uint256 amount, uint256
@@ -300,7 +396,18 @@ minSharesOut)`.
 
 The four ERC4626Facet entries denominate share amounts against **parameter 0**, which is the vault. The facet measures shares as the change in `IERC20Like(token).balanceOf(proxy)` (`ERC4626Facet.sol` lines 111-118 and 143-155), so a share counts units of the vault's own ERC-20 token. A vault in `CONTRACTS_BY_NETWORK` scales: sUSDS `0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD` renders as `N = X sUSDS`. The vault in the observed transactions, `0x802148D518A6De2aF866f9A61ffB5e5C39156dB2`, is not in the registry, so its share amounts render as bare integers with a note that names it.
 
-`PSMFacet.swapUSDSToUSDC` takes the USDC received, not the USDS spent. The facet spends `usdcAmount * to18ConversionFactor()` USDS (`PSMFacet.sol` line 102, `IPSMFacet.sol` line 42). A function note states this. `to18ConversionFactor()`, read through the second Controller's call selector `0xa50e742a` on 2026-10-16, returns `1000000000000`.
+`PSMFacet.swapUSDSToUSDC` takes the USDC received, not the USDS spent. The USDS spent is exactly `usdcAmount * 1e12`, and a USDS spent row states the amount, for example `1,000,000 USDS`. The sources:
+
+| Fact | Source |
+| --- | --- |
+| The facet computes `usdsAmount = usdcAmount * to18ConversionFactor()` | `PSMFacet.sol` line 102 (PSMFacet `0xE4A5dAc768a310cc2316f258901b32E499653064`, Sourcify match) |
+| It converts that USDS to DAI 1:1 through DaiUsds `usdsToDai` | `PSMFacet.sol` lines 105-113; `DaiUsds.sol` lines 78-83 (`0x3225737a9Bbb6473CB4a45b7244ACa2BeFdB276A`, Sourcify match) |
+| It buys USDC with `buyGemNoFee`, which passes a fee rate of 0 | `PSMFacet.sol` line 119; `DssLitePsm.sol` lines 375-377 (`0xf6e72Db5454dd049d0788e411b06CfAF16853042`, Sourcify exact match) |
+| With a fee rate of 0, the PSM takes `gemAmt * to18ConversionFactor` DAI | `DssLitePsm.sol` lines 387-395 |
+| `to18ConversionFactor` is immutable, `10 ** (18 - gem.decimals())` | `DssLitePsm.sol` lines 70 and 184 |
+| `psm` is an immutable of the facet, and `to18ConversionFactor()` reads it | `PSMFacet.sol` lines 63 and 190-192 |
+
+`to18ConversionFactor()` on the PSMFacet returned `1000000000000` on 2026-12-17. It also returned that value through the second Controller's call selector `0xa50e742a` on 2026-10-16.
 
 The USDS and USDC addresses were read from the Grove Controller's own wired views on
 2026-08-20: `usds()` at call selector `0x3ca47c53` returns
@@ -315,22 +422,24 @@ the UI live. This matches the rule documented in
 `packages/core/src/utils/token-decimals.ts`.
 
 A second table records the parameters that **are** amounts but that this build cannot scale.
-Those carry the caveat "the scale is undetermined". The caveat lands only there, so a
+For those, the title or row names what the raw integer counts. That statement lands only there, so a
 `deadline` or a `tokenId` is not told it has an undetermined denomination.
 
 | Facet function | Parameter | Why no scale |
 | --- | --- | --- |
-| `UniswapV3Facet.swap` | `amountIn` | counts units of `tokenIn` |
 | `UniswapV3Facet.swap` | `minAmountOut` | counts units of the token received, which the pool decides and the calldata does not name |
 | `UniswapV3Facet.removeLiquidity` | `liquidity` | counts Uniswap v3 liquidity units, not tokens |
 | `BasinFacet.deposit` | `minSharesOut` | counts Basin shares, whose decimals belong to the Basin contract |
 | `BasinFacet.withdraw` | `minConversionRate` | is a rate, not an amount |
-| `AaveFacet.deposit` | `amount` | counts units of an aToken, and no aToken is in the contract registry |
-| `AaveFacet.withdraw` | `amount` | counts units of an aToken, and no aToken is in the contract registry |
+| `AaveFacet.deposit` | `amount` | counts units of the underlying token of the aToken, which the facet reads at execution and the calldata does not name |
+| `AaveFacet.withdraw` | `amount` | counts units of the underlying token of the aToken |
 | `ERC4626Facet.deposit` | `amount` | counts units of the vault asset, `token.asset()`, which the calldata does not name |
 | `ERC4626Facet.withdraw` | `amount` | counts units of the vault asset |
 | `ERC4626Facet.redeem` | `minAssetsOut` | counts units of the vault asset |
 | `ERC4626Facet.setMaxExchangeRate` | `maxExpectedAssets` | counts units of the vault asset |
+| `NFATPrimeFacet.subscribe` | `amount` | counts units of the facility gem token |
+| `NFATPrimeFacet.withdraw` | `amount` | counts units of the facility gem token |
+| `NFATPrimeFacet.collect` | `amount` | counts units of the facility gem token |
 
 `UniswapV3Facet.addLiquidity` and `removeLiquidity` carry their amounts inside `TokenAmounts`
 tuples. Those render as tuples with every component in full and are not scaled: `amount0` and
@@ -339,50 +448,56 @@ and are not in the calldata.
 
 ## Rendering rules
 
-**Each call renders once.** The batch carries no per-call rows — only the call count. Every
-fact about a call belongs to that call: its target and its complete calldata are carried on
-the nested call itself, as `target` and `rawCalldata` on `DecodedFunction`. A batch-level list
-of targets and selectors beside a list of decoded cards printed every call twice, in two
-places.
+The decoding uses the plain-language format of the call-tree decoders (`tree-common.ts`, `call-tree.ts`). The CLI and the web UI render it the same way as a Bundler3 or LockstakeEngine decoding.
 
-One call renders as:
+**Each call renders once.** The batch carries no per-call rows. Every fact about a call belongs to that call: its target is the Contract row, and its complete calldata is under the details.
+
+The batch renders as:
 
 | Part | Content |
 | --- | --- |
-| Heading | the facet function name and its canonical signature |
-| Context bullets | Controller, call selector sent, delegate selector executed, facet address and contract name, integration id and label, ETH value |
-| Parameters | the decoded arguments, and nothing else |
-| Raw calldata | that call's complete calldata, behind a disclosure in the web UI |
+| Title | `The Safe sends N calls through the Sky Parallelized Allocation Unit (PAU) AdministeredAgent.` The renderers replace "The sender" with the name of the account that sends the call. |
+| Note | the frozen-table note (see below) |
+| Warnings | batch arrays of different lengths, a call that sends ETH, bytes after the outer arguments |
+| Details | the signature and the call count |
+
+One Controller call renders as:
+
+| Part | Content |
+| --- | --- |
+| Location | `Call 1`, `Call 2`, and so on |
+| Title | one sentence built from the decoded arguments, for example `The PAU Controller sends 250,000 USDC from the ALMProxy to the address in the Destination row.` |
+| Contract | the Controller address, in full, with its address-book result |
+| Rows | the addresses the call names (token, pool, vault, facility, destination, mint recipient), in full, with their address-book results; amounts the title does not state; the facts the facet source fixes, as short sentences; ETH sent, when it is not 0 |
+| Warnings | the call's own findings |
+| Details | the signature; the facet name and address; the call selector sent; the delegate selector executed; the integration id and its label; the ETH value when it is 0; the raw parameters; the complete calldata |
 
 Other rules:
 
-- Both selectors are always shown. They differ on every wire.
-- Addresses, `bytes4` selectors, `bytes32` ids, and calldata render in full. A resolved label
-  is shown beside the full value, never in place of it. The raw calldata disclosure holds the
-  complete byte sequence and wraps rather than shortening.
-- Tick bounds render as raw `int24` values. TWAP windows render as raw `uint32` seconds. Tick
-  deltas render as raw `uint24` values. None is a price or a percentage, and the explanation
-  says so.
-- Where the denomination is unknown, an amount is emitted as a bare integer so the decimals
-  picker in the UI stays available. The parameters that are amounts this build cannot scale
-  are named in one line under the context bullets, not by repeating the argument list.
-- Every nested call's warnings are lifted onto the batch, because the UI renders a batch's
-  warning list and not a nested call's.
-- `call` renders as a batch of one with no parameter rows. Its ETH value bullet names the value sent to the agent instead of a number, because `call` forwards `msg.value` and the calldata does not carry it.
+- A title never carries a hex address. It names a known contract by its registry label, or points to the row that holds the address.
+- Both selectors are always shown, under the details. They differ on every wire.
+- Addresses, `bytes4` selectors, `bytes32` values, `bytes` arguments, and calldata render in full. A resolved label is shown beside the full value, never in place of it.
+- An amount renders in readable units where the facet source pins its token and the token is in the registry. Otherwise it renders as raw units, with what the units count, for example `1000000000000 raw units of the vault asset`. The raw integer stays in the parameters.
+- Tick bounds render as raw `int24` values in the title. `setMaxTickDelta` renders a tick count in the title, with a row that states that it caps the distance from the TWAP for a swap. `setTWAPSecondsAgo` renders seconds in the title. A swap's `tickDelta` renders as a raw `uint24` value, with the fact that it bounds the swap price against the TWAP. An `addLiquidity` position of 0 states that the call mints a new position.
+- Facts a signer does not act on, such as the role a call requires, go under the details.
+- A Controller call keeps its own warnings. They are not copied to the batch. The batch takes the highest risk of its calls. A renderer shows a rating only on a call with a finding.
+- A call the decoder cannot name renders as `Not decoded`, with the reason in its warning and its calldata under the details. The CLI prints that calldata by default.
+- `call` renders as a batch of one. Its ETH value detail row names the value sent to the agent instead of a number, because `call` forwards `msg.value` and the calldata does not carry it.
 
 ### The frozen-table caveat
 
-A decoding carries one warning stating the block its dispatch table was frozen at and that
-nothing checked it against the chain. It is emitted **once for the batch**, not once per call:
-it is the same for every call, and repeating it under each one buried the arguments.
+A decoding carries one note: `Function names are from the PAU routing table as of 16 Dec 2026.` The date is the `frozenAtDate` of the Controller's own table, in the format `D Mon YYYY`. It is emitted **once for the batch**, not once per call:
+it is the same for every call, and repeating it under each one buried the arguments. A batch that reaches two Controllers with different table dates carries one note for each date.
 
 Its opening words are the exported constant `PAU_FROZEN_TABLE_CAVEAT_PREFIX`, and
 `isPauFrozenTableCaveat` recognises it.
 
+The note is not a finding. `hasOwnFinding` and `treeFindings` (`tree-common.ts`) skip it, so neither the CLI verdict nor the web UI verdict counts it.
+
 | Surface | Behaviour |
 | --- | --- |
-| CLI | shows the caveat. It makes no network calls, so nothing else reports freshness. |
-| Web UI | filters the caveat out. The live check reports freshness: a verified result renders nothing, and the other two states render a banner. |
+| CLI | shows the note as plain dim text under the batch title, without the warning icon. It makes no network calls, so this note is the only freshness statement. |
+| Web UI | leaves the note out of a card that the live check covers (see Verification behaviour). The check reports above that card: a verified result does not render a banner, the unavailable state renders a banner with the same note, and a mismatch withholds the decoding. A card that the check does not cover shows the note as neutral text. |
 
 A MultiSend that carries several `call`s to the agent is several decodings, one per entry. The CLI prints the caveat once for each entry.
 
@@ -395,14 +510,21 @@ the table above.
 decoder shows the facet function name, which is accurate for behaviour but is not the name of
 the selector sent. Both selectors are shown so this cannot be mistaken.
 
-**It does not decode a Controller it holds no table for.** The call renders as undecodable,
-states that the mapping is per-Controller on-chain state, lists the Controllers the build does
-cover, shows the full calldata, and sets `riskLevel: 'high'`.
+**It does not decode a Controller it holds no table for.** The call renders as `Not decoded`.
+Its warning states that the address in the Contract row is not a PAU Controller that the tool
+holds a table for, and asks for a check of the raw calldata by hand. It names the `getDispatch`
+read for the case that the address is a PAU Controller. A Call selector row holds the selector.
+The call keeps the full calldata and sets `riskLevel: 'high'`.
 
-**It does not decode a call selector absent from the table.** Same treatment, plus the frozen
-block, plus the `getDispatch` read that settles it.
+**It does not decode a call selector absent from the table.** The call renders as `Not decoded`,
+with a Call selector row. Its warning names the frozen block and the `getDispatch` read that
+settles it.
 
-**It does not check roles.** A call the facet restricts to `DEFAULT_ADMIN_ROLE` still decodes through the agent, which holds `ALLOCATOR_ROLE` only. For `setMaxExchangeRate` the function note names the required role. The role gates of the other facets were not read for this.
+**It does not check roles.** A call the facet restricts to `DEFAULT_ADMIN_ROLE` still decodes through the agent, which holds `ALLOCATOR_ROLE` only. For `setMaxExchangeRate` and `setDomainParameters` a Role row under the details names the required role. The role gates of the other facets were not read for this.
+
+**It does not decode the `data` payload of `NFATPrimeFacet.subscribe`.** The payload renders in full in the Data passed to the facility row.
+
+**It does not resolve a CCTP mint recipient.** A `CCTPFacet.transfer` does not carry the recipient. Read `getDomainParameters(destinationDomain)` through call selector `0x3c7020e9` to see it. A domain not on Circle's list renders by number.
 
 ## Security properties
 
@@ -440,21 +562,30 @@ Controller address in the calldata, not by which agent forwarded the call.
 
 ### Last regeneration
 
-Regenerated at block 26207731 on 2026-10-16, after issue #12. The previous table was frozen at block 25798552 on 2026-08-20. Every field of every entry was compared.
+Regenerated at block 26644079 on 2026-12-16, after issues #19 and #23. The previous table was frozen at block 26207731 on 2026-10-16. Every field of every entry was compared.
 
 | Controller | Wires before | Wires after | Added | Changed | Removed |
 | --- | --- | --- | --- | --- | --- |
 | `0xbf83F5974B932c7D842254042717D6A2706CE5eE` | 47 | 47 | 0 | 0 | 0 |
-| `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38` | 15 | 35 | 20 | 0 | 0 |
+| `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38` | 35 | 55 | 20 | 0 | 0 |
 
-The 20 added wires are the `PSM_FACET` and `ERC4626_FACET` integrations listed under **Rewiring frequency**. `--check` against the chain at block 26207733 then reported 0 added, 0 changed, 0 removed.
+The 20 added wires are the `CCTP_FACET` (10), `TRANSFER_ASSET_FACET` (3) and `NFAT_PRIME_FACET` (7) integrations listed under **Rewiring frequency**. They match the issue #23 table in call selector, facet, delegate selector, signature and integration id. `--check` against the chain at block 26644081 then reported 0 added, 0 changed, 0 removed.
 
-Both new facets are verified on Sourcify as a partial match (`match`, not `exact_match`), for creation and runtime bytecode, compiler `0.8.34+commit.80d5c536`. A partial match proves the bytecode. It does not prove that the source comments and file paths are the originals. Every delegate selector resolved against the verified ABI, so no wire was omitted.
+### Facet provenance
 
-| Facet | Address | Contract | Deployed |
-| --- | --- | --- | --- |
-| `PSMFacet` | `0xE4A5dAc768a310cc2316f258901b32E499653064` | `lib/diamond-pau/src/facets/psm/PSMFacet.sol:PSMFacet` | block 25235515, transaction `0x42b747111336792761dc45daecb8cc8fd904a1daf349316e6b9011e85585b17c` |
-| `ERC4626Facet` | `0x1dCA18608c89174181153E786778705b4A0E1a06` | `lib/diamond-pau/src/facets/erc4626/ERC4626Facet.sol:ERC4626Facet` | block 25235515, transaction `0x83a10561ff4b10b299038d6ddf3013b9964e0edc7b2d7cf20041e412cb3ea3eb` |
+Each facet below was fetched from Sourcify for Ethereum mainnet. Every delegate selector resolved against the verified ABI, so no wire was omitted. Every facet was compiled with `0.8.34+commit.80d5c536`.
+
+| Facet | Address | Contract | Sourcify match | Deployed |
+| --- | --- | --- | --- | --- |
+| `PSMFacet` | `0xE4A5dAc768a310cc2316f258901b32E499653064` | `lib/diamond-pau/src/facets/psm/PSMFacet.sol:PSMFacet` | partial (`match`), creation and runtime | block 25235515, transaction `0x42b747111336792761dc45daecb8cc8fd904a1daf349316e6b9011e85585b17c` |
+| `ERC4626Facet` | `0x1dCA18608c89174181153E786778705b4A0E1a06` | `lib/diamond-pau/src/facets/erc4626/ERC4626Facet.sol:ERC4626Facet` | partial (`match`), creation and runtime | block 25235515, transaction `0x83a10561ff4b10b299038d6ddf3013b9964e0edc7b2d7cf20041e412cb3ea3eb` |
+| `CCTPFacet` | `0xADf62692340e46EF90336f2e75ce3b37f1148873` | `lib/diamond-pau/src/facets/cctp/CCTPFacet.sol:CCTPFacet` | exact (`exact_match`), creation and runtime | block 25235515, transaction `0x6c53b279bbd30da02cbde04a2aaa6f2d46abb7ecc1e0410b111cd4b254adbf73` |
+| `TransferAssetFacet` | `0x4DA7608C331b8f135df5b985018933780eCd089D` | `lib/diamond-pau/src/facets/transfer-asset/TransferAssetFacet.sol:TransferAssetFacet` | exact (`exact_match`), creation and runtime | block 25235515, transaction `0x4b2e458b08a6c81f3d1f1c02e02e7d63411e1efb69d8f5536bdf05000e83ffca` |
+| `NFATPrimeFacet` | `0x74d139d6e730F29D62F2Acc6A3b59dF2f2d6D9A8` | `src/facets/nfat-prime/NFATPrimeFacet.sol:NFATPrimeFacet` | exact (`exact_match`), creation and runtime | block 26442692, transaction `0xe763ce11bef057249d5cfd594520565b9d6007f01c77d402139eca8f83eca9ae` |
+
+- A partial match proves the bytecode. It does not prove that the source comments and file paths are the originals.
+- An exact match also proves the metadata hash, so the source files and comments are the ones compiled.
+- The `NFATPrimeFacet` source path does not start with `lib/diamond-pau/`. It was compiled from a different project layout than the other facets. Which repository it comes from was not determined.
 
 ## The monitor
 
@@ -490,7 +621,7 @@ the other six Controllers are dormant after setup and are not covered.
 | Controller | Wires frozen | Facets |
 | --- | --- | --- |
 | `0xbf83F5974B932c7D842254042717D6A2706CE5eE` | 47 | `BasinFacet`, `PSMFacet`, `UniswapV3Facet`, `USDSFacet` |
-| `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38` | 35 | `AaveFacet`, `ERC4626Facet`, `PSMFacet`, `USDSFacet` |
+| `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38` | 55 | `AaveFacet`, `CCTPFacet`, `ERC4626Facet`, `NFATPrimeFacet`, `PSMFacet`, `TransferAssetFacet`, `USDSFacet` |
 
 State-changing wires on Grove's Controller:
 
@@ -531,11 +662,19 @@ State-changing wires on Controller `0x24169Afb34fAe4D4356BC54Bd80319131e35ca38`:
 | `ERC4626_FACET` | `0xd04771b8` | `0xb5c5f672` | `withdraw(address,uint256,uint256)` |
 | `ERC4626_FACET` | `0xe7accdce` | `0x2b83cccd` | `redeem(address,uint256,uint256)` |
 | `ERC4626_FACET` | `0xa3124407` | `0x7011df99` | `setMaxExchangeRate(address,uint256,uint256)` |
+| `TRANSFER_ASSET_FACET` | `0x56ebb17a` | `0xbeabacc8` | `transfer(address,address,uint256)` |
+| `CCTP_FACET` | `0xd82592c1` | `0xb9bbdcf2` | `transfer(uint256,uint32,uint64)` |
+| `CCTP_FACET` | `0x6969ad0b` | `0x0f32bb10` | `setDomainParameters(uint32,bytes32,uint32,uint32)` |
+| `NFAT_PRIME_FACET` | `0xe2f5e974` | `0xd0804281` | `subscribe(address,uint256,bytes)` |
+| `NFAT_PRIME_FACET` | `0xba6cfa89` | `0xf3fef3a3` | `withdraw(address,uint256)` |
+| `NFAT_PRIME_FACET` | `0x440a8b3b` | `0xacc10f11` | `collect(address,uint256,uint256)` |
 
-The remaining 23 wires on this Controller are views and pure functions.
+The remaining 37 wires on this Controller are views and pure functions. They decode through the generic table entry and have no special rendering.
 
 `0x73d76dbe` is the delegate selector of `setMaxSlippage(address,uint256)` on both
 `UniswapV3Facet` and `AaveFacet`. The call selectors differ, and so do the facets.
+
+`0xf3fef3a3` is the delegate selector of `withdraw(address,uint256)` on both `AaveFacet` and `NFATPrimeFacet`. The call selectors are `0xdb42c44d` and `0xba6cfa89`. The rendering is keyed by facet name, so each gets its own amount note.
 
 ## Test fixtures
 
@@ -559,6 +698,8 @@ recorded `safeTxHash`, and the app reports that rather than faking a pass.
 the test suite rather than only looking wrong in a browser.
 
 The PSM and ERC-4626 tests for the second Controller use the real Controller calldata of nonces 22, 23 and 24 of Safe `0x3dE688267Cf099307aBdd85F64D8efe03D0b2b26`, inline in `pau-agent.test.ts`. They decode it through `batchCall` and through `call`. `swapUSDCToUSDS` and `setMaxExchangeRate` have no executed transaction yet, so their calldata is built from the facet ABI.
+
+The tests for the TransferAsset, CCTP and NFAT prime facets use synthetic calldata built from the facet ABI. They decode each rendered function through `batchCall` and through `call`, and check a trailing byte and a non-canonical argument word inside the forwarded call.
 
 | Nonce | safeTxHash | Calls | On-chain transaction |
 | --- | --- | --- | --- |
