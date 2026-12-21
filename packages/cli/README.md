@@ -83,17 +83,25 @@ The tool displays:
 6. **Hash verification** - Independently calculated EIP-712 hashes compared against the API
 
 ```
-Computed Hashes
+Safe Version: 1.3.0
 
-Domain Hash:    <the full 32-byte domain hash>
-Message Hash:   <the full 32-byte message hash>
-safeTxHash:     <the full 32-byte safeTxHash>
+Compare with your device:
+  Chain ID: 1 (Ethereum Mainnet)
+  Verifying contract: <the full checksummed Safe address>
+    The Safe address.
+  Domain hash (on some devices): <the full 32-byte domain hash>
+    Hash of the chain ID and the verifying contract.
+  Message hash: <the full 32-byte message hash>
+    Hash of the transaction fields.
 
-safeTxHash (API): <the full 32-byte safeTxHash>
+safeTxHash: <the full 32-byte safeTxHash>
+  Hash of the domain hash and the message hash.
+  ✓ HASH VERIFIED: Matches the Safe API.
 
-HASH VERIFIED: Calculated hash matches API hash
-  Compare the safeTxHash with your hardware wallet, for example a Ledger. If the hashes differ, do not sign.
+If any value differs, do not sign.
 ```
+
+A hardware wallet shows the chain ID and the Safe address, then the message hash. Some devices also show the domain hash. A hardware wallet does not show the safeTxHash. The CLI compares the safeTxHash with the Safe API, or with the `safeTxHash` in a `--file`. A file without a `safeTxHash` prints "Compare with Safe's Hashes tab." For a Safe at version 1.2.0 or older, the EIP-712 domain does not include the chain ID, and the CLI does not print the Chain ID line.
 
 ## Development
 

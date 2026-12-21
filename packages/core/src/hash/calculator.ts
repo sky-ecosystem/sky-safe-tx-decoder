@@ -17,19 +17,22 @@ import { validateVersion } from './version.js';
 export interface SafeTxHashResult {
   /**
    * The EIP-712 domain hash.
-   * This is the hash of the domain separator (chain ID + Safe address).
+   * This is the hash of the domain separator (chain ID + Safe address, or the
+   * Safe address alone for v1.2.0 and older). Some hardware wallets show it.
    */
   domainHash: Hex;
 
   /**
    * The message hash.
-   * This is the hash of the encoded Safe transaction data.
+   * This is the hash of the encoded Safe transaction data. A hardware wallet
+   * shows it after the domain contents.
    */
   messageHash: Hex;
 
   /**
    * The final Safe transaction hash.
-   * This is what signers see on their hardware wallets.
+   * The Safe web app shows it in its Hashes tab, and the Safe Transaction
+   * Service returns it. A hardware wallet does not show it.
    * Calculated as: keccak256(0x1901 + domainHash + messageHash)
    */
   safeTxHash: Hex;
@@ -38,8 +41,9 @@ export interface SafeTxHashResult {
 /**
  * Calculate the Safe transaction hash using EIP-712 structured data signing.
  *
- * This is the core hash calculation that hardware wallets (like Ledger) display
- * to signers for verification. The hash is computed as:
+ * A hardware wallet shows the EIP-712 domain contents (chain ID and Safe
+ * address), then the message hash. Some devices also show the domain hash. A
+ * hardware wallet does not show the safeTxHash. The hashes are computed as:
  *
  * 1. Domain Hash: Hash of the EIP-712 domain (chain ID + Safe address)
  * 2. Message Hash: Hash of the encoded Safe transaction data
@@ -79,7 +83,8 @@ export interface SafeTxHashResult {
  *   "1.3.0"
  * );
  *
- * console.log(result.safeTxHash); // The hash displayed on Ledger
+ * console.log(result.messageHash); // The hash a hardware wallet shows
+ * console.log(result.safeTxHash); // The hash in the Hashes tab of the Safe web app
  */
 export function calculateSafeTxHash(
   chainId: number,

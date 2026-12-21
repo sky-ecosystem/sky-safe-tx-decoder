@@ -31,7 +31,8 @@ describe('calculateSafeTxHash', () => {
       '1.3.0'
     );
 
-    // Expected hashes from actual Ledger device and Safe API
+    // Expected hashes: the domain and message hashes as a Ledger device shows
+    // them, and the safeTxHash as the Safe API returns it.
     expect(result.domainHash.toLowerCase()).toBe(
       '0xaf88393f1c14cf4d8f0b773c4f37cf80a29d606bed88e0fd8f61350debb3ac65'
     );

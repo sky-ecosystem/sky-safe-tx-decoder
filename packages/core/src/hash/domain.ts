@@ -37,10 +37,10 @@ export function domainIncludesChainId(version: string): boolean {
  *
  * @example
  * // For Safe v1.3.0+ (with chainId)
- * calculateDomainHash(1, "0x...", "1.3.0")
+ * calculateDomainHash(1, "0xf65475e74C1Ed6d004d5240b06E3088724dFDA5d", "1.3.0")
  *
  * // For Safe v1.2.0 and older (without chainId)
- * calculateDomainHash(1, "0x...", "1.2.0")
+ * calculateDomainHash(1, "0xf65475e74C1Ed6d004d5240b06E3088724dFDA5d", "1.2.0")
  */
 export function calculateDomainHash(
   chainId: number,

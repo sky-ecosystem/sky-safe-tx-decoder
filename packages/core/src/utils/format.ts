@@ -11,7 +11,8 @@ import type { Hash } from 'viem'
  * - Uppercase hex digits
  *
  * @example
- * formatHash('0xaabbccdd...') => '0xAABBCCDD...'
+ * formatHash('0x57f5c1a8390932d29f5aa6e321a2e689c483a728fa5bccfc4ac7becb91239801')
+ * // => '0x57F5C1A8390932D29F5AA6E321A2E689C483A728FA5BCCFC4AC7BECB91239801'
  */
 export function formatHash(hash: Hash): string {
   if (!hash.startsWith('0x')) {
