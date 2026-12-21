@@ -70,7 +70,7 @@ function CopyHashButton({ value, label }: { value: string; label: string }) {
           setCopied(false);
         }
       }}
-      className="ml-3 px-2 py-0.5 text-xs font-sans tracking-normal rounded border border-gray-500 text-gray-200 hover:bg-gray-700"
+      className="ml-auto shrink-0 px-2 py-0.5 text-xs font-sans tracking-normal rounded border border-gray-500 text-gray-200 hover:bg-gray-700"
       aria-label={label}
     >
       {copied ? 'Copied' : 'Copy'}
@@ -132,13 +132,18 @@ export function HashHex({ value, uppercase: uppercaseProp, keepCase = false, cla
       );
     });
 
+  // The copy button is pinned to the right edge of the box, so the buttons of
+  // stacked boxes form one column. At phone width the value takes the whole
+  // row and the button moves to its own row, still at the right edge.
   return (
-    <span className={`inline-flex flex-wrap items-baseline gap-x-5 gap-y-1 font-mono tracking-wide ${className}`}>
-      <span className="break-all">
-        {hasPrefix && <span className="text-gray-200">0x</span>}
-        {renderGroups(0, splitAt)}
+    <span className={`flex flex-wrap items-start sm:items-center gap-x-4 gap-y-2 font-mono tracking-wide ${className}`}>
+      <span className="flex flex-wrap items-baseline gap-x-5 gap-y-1 w-full sm:w-auto sm:flex-1 sm:min-w-0">
+        <span className="break-all">
+          {hasPrefix && <span className="text-gray-200">0x</span>}
+          {renderGroups(0, splitAt)}
+        </span>
+        <span className="break-all">{renderGroups(splitAt, groups.length)}</span>
       </span>
-      <span className="break-all">{renderGroups(splitAt, groups.length)}</span>
       <CopyHashButton value={value} label={keepCase ? 'Copy address' : 'Copy hash'} />
     </span>
   );

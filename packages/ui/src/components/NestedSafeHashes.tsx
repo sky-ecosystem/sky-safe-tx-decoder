@@ -32,7 +32,7 @@ import {
   type NestedSafeHashResult,
   type NestedSafeOwner,
 } from '@shield3/sky-safe-core';
-import { HashHex } from './HashHex';
+import { DerivationTag, SafeTxHashDerivation } from './SafeTxHashDerivation';
 
 interface NestedSafeHashesProps {
   network: string;
@@ -45,7 +45,6 @@ interface NestedSafeHashesProps {
    * not derive itself is not something to hand a signer.
    */
   computedParentSafeTxHash: string | null;
-  uppercase: boolean;
 }
 
 /**
@@ -63,23 +62,11 @@ function rpcUrlFor(network: string): string | undefined {
   }
 }
 
-function HashBlock({ label, value, uppercase }: { label: string; value: string; uppercase: boolean }) {
-  return (
-    <div>
-      <p className="text-sm font-semibold text-gray-700 mb-2">{label}</p>
-      <div className="bg-gray-900 p-3 rounded-lg">
-        <HashHex value={value} uppercase={uppercase} className="text-sm" />
-      </div>
-    </div>
-  );
-}
-
 export function NestedSafeHashes({
   network,
   chainId,
   parentSafeAddress,
   computedParentSafeTxHash,
-  uppercase,
 }: NestedSafeHashesProps) {
   const [open, setOpen] = useState(false);
   const [addressInput, setAddressInput] = useState('');
@@ -196,12 +183,14 @@ export function NestedSafeHashes({
   }, [chainId, nestedAddress, nonce, nonceError, effectiveVersion, parentSafeAddress, computedParentSafeTxHash]);
 
   return (
-    <details className="border border-gray-200 rounded-lg" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="px-4 py-3 text-sm font-semibold text-gray-700 cursor-pointer hover:bg-gray-50">
+    // A rule above, not a box, so the nested values share the left edge and
+    // the width of the values above.
+    <details className="border-t border-gray-200" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="pt-4 pb-1 text-sm font-semibold text-gray-700 cursor-pointer hover:text-gray-900">
         Nested Safe hashes
       </summary>
 
-      <div className="px-4 pb-4 pt-1 space-y-4">
+      <div className="pt-3 space-y-4">
         {!computedParentSafeTxHash ? (
           <p className="text-sm text-red-800">
             Unavailable while the computed safeTxHash does not match the Safe API.
@@ -287,7 +276,7 @@ export function NestedSafeHashes({
 
             {fetchedFor === nestedAddress && computed && 'error' in computed && <p className="text-sm text-red-800">{computed.error}</p>}
 
-            {fetchedFor === nestedAddress && computed && 'result' in computed && (
+            {nestedAddress && fetchedFor === nestedAddress && computed && 'result' in computed && (
               <div className="space-y-4 pt-2">
                 <div>
                   <p className="text-sm font-semibold text-gray-700 mb-2">approveHash transaction</p>
@@ -307,9 +296,14 @@ export function NestedSafeHashes({
                   </dl>
                 </div>
 
-                <HashBlock label="Domain Hash:" value={computed.result.domainHash} uppercase={uppercase} />
-                <HashBlock label="Message Hash:" value={computed.result.messageHash} uppercase={uppercase} />
-                <HashBlock label="safeTxHash:" value={computed.result.safeTxHash} uppercase={uppercase} />
+                <SafeTxHashDerivation
+                  network={network}
+                  chainId={chainId}
+                  safeAddress={nestedAddress}
+                  version={effectiveVersion}
+                  hashes={computed.result}
+                  safeTxHashTag={<DerivationTag>Compare with Safe&apos;s Hashes tab</DerivationTag>}
+                />
               </div>
             )}
           </>

@@ -517,7 +517,9 @@ export function createVerifyCommand(): Command {
             // so an unverified hash must not be turned into an approval.
             if (!isValid) {
               console.log(
-                chalk.red('\n✗ Nested Safe hashes withheld: the parent safeTxHash does not match the API.')
+                chalk.red(
+                  `\n✗ Nested Safe hashes withheld: the parent safeTxHash does not match ${options.file ? 'the safeTxHash in the file' : 'the Safe API'}.`
+                )
               );
             } else {
               const nested = calculateNestedSafeTxHash({
@@ -529,7 +531,13 @@ export function createVerifyCommand(): Command {
                 parentSafeTxHash: hashResult.safeTxHash,
               });
 
-              printNestedSafeHashes(options.nestedSafeAddress, options.nestedSafeVersion!, nested);
+              printNestedSafeHashes({
+                network: client.getNetworkName(),
+                chainId: client.getChainId(),
+                nestedSafeAddress: options.nestedSafeAddress,
+                nestedSafeVersion: options.nestedSafeVersion!,
+                result: nested,
+              });
             }
           }
         } catch (error) {
