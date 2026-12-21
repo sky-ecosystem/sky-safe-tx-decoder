@@ -107,8 +107,8 @@ The order's tokens, amounts and receiver are not in the transaction. `resolveCow
 | Result | What the card shows | Rating |
 | --- | --- | --- |
 | All three match | The order: amounts, receiver and partially fillable. Details: the order digest, kind, tokens, app data, balances, fee 0. | none |
-| Request failed, 404, non-2xx, network or CSP block, or not a valid order, on `setPreSignature(uid, true)` | "⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after the order terms show here and you have reviewed them." The reason is in the details. | medium |
-| The same, on `setPreSignature(uid, false)` or `invalidateOrder` | Order details row: "The order terms are not in this transaction. The CoW API did not return them." The reason is in the details. | none |
+| Request failed, 404, non-2xx, network or CSP block, or not a valid order, on `setPreSignature(uid, true)` | "⚠️ Unable to fetch and verify the order details from the CoW API. Do not sign until the order details show here." The reason is in the details. | medium |
+| The same, on `setPreSignature(uid, false)` or `invalidateOrder` | Order details row: "Unable to fetch and verify the order details from the CoW API." The reason is in the details. | none |
 | A field does not match | "⚠️ The CoW API returned an order that does not match this orderUid. The order terms are not shown." The card does not show any field from the API order. The reason is in the details. | high |
 
 - A pre-signature enables an order. Without verified terms, the signer has not seen what the order does. CoW Explorer reads the same CoW API, so it is not an independent check. The medium warning keeps the all-clear from printing.

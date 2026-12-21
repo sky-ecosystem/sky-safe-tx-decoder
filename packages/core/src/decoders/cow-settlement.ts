@@ -471,15 +471,14 @@ export function applyCowLookup(node: DecodedFunction, claim: CowOrderClaim, resu
       warn(
         node,
         'medium',
-        '⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after ' +
-          'the order terms show here and you have reviewed them.'
+        '⚠️ Unable to fetch and verify the order details from the CoW API. Do not sign until the order details show here.'
       )
       node.rows = [...base]
       return
     }
     // Removing a pre-signature or cancelling only reduces what an order can do.
     node.rows = [
-      { label: 'Order details', value: 'The order terms are not in this transaction. The CoW API did not return them.' },
+      { label: 'Order details', value: 'Unable to fetch and verify the order details from the CoW API.' },
       ...base,
     ]
     return

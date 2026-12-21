@@ -281,7 +281,7 @@ describe('when the order cannot be verified', () => {
       { label: 'Valid until', value: '1 Jan 2030, 00:00 UTC' },
       { label: 'Owner', value: SYNTHETIC_SAFE },
     ])
-    expect(node.warnings).toEqual(['⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after the order terms show here and you have reviewed them.'])
+    expect(node.warnings).toEqual(['⚠️ Unable to fetch and verify the order details from the CoW API. Do not sign until the order details show here.'])
     expect(node.riskLevel).toBe('medium')
     // The CLI verdict and the UI summary count this finding.
     const findings = treeFindings(decoded)
@@ -293,7 +293,7 @@ describe('when the order cannot be verified', () => {
   it('warns at medium on a pre-signature whose order the API does not find', async () => {
     const built = buildCowOrder({ owner: SYNTHETIC_SAFE })
     const { decoded, node } = await decodeAndResolve(built.presign(), {})
-    expect(node.warnings).toEqual(['⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after the order terms show here and you have reviewed them.'])
+    expect(node.warnings).toEqual(['⚠️ Unable to fetch and verify the order details from the CoW API. Do not sign until the order details show here.'])
     expect(treeFindings(decoded).medium).toHaveLength(1)
     expect(node.detailRows!.find(r => r.label === 'CoW API response')!.value).toBe('the CoW API answered 404: the order is not found')
     expect(row(node, 'Sells exactly')).toBeUndefined()
@@ -316,7 +316,7 @@ describe('when the order cannot be verified', () => {
       const { decoded, node } = await decodeAndResolve(data, {})
       expect(node.warnings ?? []).toEqual([])
       expect(treeFindings(decoded).medium).toHaveLength(0)
-      expect(row(node, 'Order details')).toBe('The order terms are not in this transaction. The CoW API did not return them.')
+      expect(row(node, 'Order details')).toBe('Unable to fetch and verify the order details from the CoW API.')
     }
   })
 
