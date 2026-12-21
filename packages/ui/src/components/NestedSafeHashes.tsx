@@ -20,7 +20,7 @@
  * only when neither source produced one, so the calculation stays possible.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   SafeApiClient,
   calculateNestedSafeTxHash,
@@ -84,6 +84,21 @@ export function NestedSafeHashes({
   // frame.
   const [fetchedFor, setFetchedFor] = useState<string | null>(null);
   const [owners, setOwners] = useState<NestedSafeOwner[]>([]);
+
+  // The address field grows to fit its wrapped lines, on every change and
+  // every resize, so no part of the address is ever scrolled out of view.
+  const addressRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const field = addressRef.current;
+    if (!field) return;
+    const fit = () => {
+      field.style.height = 'auto';
+      field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [addressInput, open]);
 
   const rpcUrl = rpcUrlFor(network);
   const nestedAddress = toChecksumAddress(addressInput);
@@ -225,15 +240,23 @@ export function NestedSafeHashes({
               <label htmlFor="nested-safe-address" className="block text-sm font-semibold text-gray-700 mb-1">
                 Nested Safe address
               </label>
-              <input
+              {/* A one-line entry in a textarea, so a long address wraps
+                  instead of scrolling: every character stays visible at
+                  every width. Enter does not add a line, and line breaks
+                  and surrounding whitespace in a paste are removed. */}
+              <textarea
+                ref={addressRef}
                 id="nested-safe-address"
-                type="text"
+                rows={1}
                 spellCheck={false}
                 autoComplete="off"
                 value={addressInput}
-                onChange={(e) => setAddressInput(e.target.value)}
+                onChange={(e) => setAddressInput(e.target.value.replace(/[\r\n]+/g, '').trim())}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.preventDefault();
+                }}
                 placeholder="0x0000000000000000000000000000000000000000"
-                className={`w-full ${ADDRESS_FIELD_WIDTH} font-mono text-sm px-3 py-2 border border-gray-300 rounded`}
+                className={`block w-full ${ADDRESS_FIELD_WIDTH} resize-none overflow-hidden break-all font-mono text-sm px-3 py-2 border border-gray-300 rounded`}
               />
               {addressError && <p className="text-sm text-red-800 mt-1">{addressError}</p>}
               {loading && <p className="text-sm text-gray-500 mt-1">Loading Safe info…</p>}
