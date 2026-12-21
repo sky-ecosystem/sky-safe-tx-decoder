@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.7.1] — 2026-12-21
+
+The PAU decoder covers the CCTP, TransferAsset and NFAT prime facets and shows every call in plain sentences. CoW Protocol pre-signatures show their order terms when the order hash matches. The hardware wallet section lists the values in the order a device shows them. Every open dependency alert is fixed.
 
 ### Added
 
@@ -42,6 +44,11 @@ All notable changes to this project are documented here.
 
 - **The CLI printed a repeated heading, a misplaced prefix and unneeded ratings around a decoding without plain sentences.** It printed the "Custom Decoder Analysis" heading twice for a MultiSend entry. It put the `[n]` prefix on the first line of a multi-line explanation only. It printed "Risk: medium" or "Risk: low" on a call without a finding. The CLI now prints the heading once and prefixes every line. It prints a rating only on a call with a warning or a failed check, or on a batch with such a call inside, as the call-tree view does.
 - **Every PAU transaction showed one warning that was not a finding.** The web UI read "1 warning below" and showed no warning, because it hides the PAU frozen-table note after its live check passes. The CLI read "1 warning above" for that note alone. The verdict does not count the note now. The CLI prints it as a plain note, without the warning icon.
+
+### Security
+
+- **Dependency updates for every open Dependabot alert.** vite 7.3.8, react-router-dom 7.18.5, vitest 4.1.12, source-map-js 1.3.0, postcss-selector-parser 6.1.6 and semver 6.3.2. A pnpm override sets ws 8.23.0, because viem 2.54.2 pins ws 8.21.0.
+- **Unused dependencies are removed:** zustand, eslint with its lint setup, and @types/inquirer. The lockfile goes from 591 to 464 packages.
 
 ## [0.7.0] — 2026-12-11
 
