@@ -45,8 +45,8 @@ import { AddressHighlighter } from '../components/AddressHighlighter';
 import { Address } from '../components/Address';
 import { ParamValue } from '../components/ParamValue';
 import { WeiValue } from '../components/WeiValue';
-import { HashCaseProvider, HashCaseToggle, HashField, useHashCase } from '../components/HashHex';
-import { NestedSafeHashes } from '../components/NestedSafeHashes';
+import { HashCaseProvider, HashField } from '../components/HashHex';
+import { HardwareWalletHashes } from '../components/HardwareWalletHashes';
 import { useAddressBook } from '../address-book/AddressBookContext';
 import { useAddressTagsVersion } from '../address-book/useAddressTagsVersion';
 import { useSettings } from '../settings/SettingsContext';
@@ -735,15 +735,6 @@ function SourcifyDecodedView({
 }
 
 /**
- * How the hashes are checked on this page.
- *
- * `queued`: the Safe API reported a safeTxHash for the record. The computed
- * hash is compared with it, and a mismatch is a DO NOT SIGN.
- *
- * `proposal`: nothing to compare with yet. The person compares the computed
- * safeTxHash with Safe's Hashes tab and with the hardware wallet.
- */
-/**
  * Findings to review: decoded calls with a finding of their own, anywhere in
  * a tree, by level.
  */
@@ -793,6 +784,15 @@ function collectReviewWarnings(
   return { high, medium };
 }
 
+/**
+ * How the safeTxHash is checked on this page.
+ *
+ * `queued`: the Safe API reported a safeTxHash for the record. The computed
+ * hash is compared with it, and a mismatch tells the signer not to sign.
+ *
+ * `proposal`: the transaction does not exist yet. The person compares the
+ * computed safeTxHash with Safe's Hashes tab.
+ */
 export type HashCheck = { kind: 'queued'; apiSafeTxHash: string } | { kind: 'proposal' };
 
 /** The review, with one hash case shared by every hash on it. */
@@ -881,8 +881,6 @@ function TransactionReviewBody({
     pending: Record<string, boolean>;
   }>({ txKey: null, results: {}, pending: {} });
   const [viewMode, setViewMode] = useState<'decoded' | 'raw'>('decoded');
-  // Hash display case — default uppercase to match Ledger and similar devices.
-  const hashUppercase = useHashCase().uppercase;
 
   // Re-run security analysis whenever the transaction OR address book changes.
   // Keeping this separate from the fetch means loading/clearing the book while
@@ -1077,9 +1075,6 @@ function TransactionReviewBody({
   }, [analyzed, transaction, multiSendTxs, network]);
 
   const security = securityState.txKey === analyzed ? securityState.result : null;
-  // Queued page only: the computed hash against the one the Safe API reported.
-  // Proposer mode has nothing to compare with until the transaction exists.
-  const hashesMatch = hashCheck.kind === 'queued' && hashes.safeTxHash === hashCheck.apiSafeTxHash;
   const hasRisks = security && security.overallRisk !== 'none';
   // Sourcify lookups still outstanding for this transaction. Computed during
   // render rather than read from a loading flag set inside the effect, so the
@@ -1940,74 +1935,16 @@ function TransactionReviewBody({
 
       {beforeHashes}
 
-      {/* STEP 3: Hash Verification - Compare to your hardware wallet */}
+      {/* Compare to your hardware wallet */}
       {hashes && (
-        <div className="border-2 border-blue-300 rounded-lg overflow-hidden">
-          <div className="bg-blue-50 p-4 border-b-2 border-blue-300">
-            <h3 className="text-lg font-bold text-blue-900 mb-1">Hardware Wallet Verification</h3>
-            {hashCheck.kind === 'queued' ? (
-              <p className="text-sm text-blue-800">
-                Compare these hashes with what appears on your hardware wallet screen
-              </p>
-            ) : (
-              // Proposer mode states its one instruction here, once.
-              <p className="text-sm text-blue-800">
-                Compare the safeTxHash with Safe&apos;s Hashes tab and your hardware wallet. If the hashes differ, do not sign.
-              </p>
-            )}
-          </div>
-
-          <div className="p-6 space-y-4">
-            {hashCheck.kind === 'queued' && (
-              <div className="bg-yellow-50 border-2 border-yellow-400 rounded-lg p-4">
-                <p className="font-semibold text-yellow-900 mb-2">⚠️ Critical Step</p>
-                <p className="text-sm text-yellow-900">
-                  Your device may show one or more of these hashes. Verify they match. If any hash doesn't match, DO NOT
-                  SIGN!
-                </p>
-              </div>
-            )}
-
-            <div className="space-y-4">
-              <div className="flex justify-end">
-                <HashCaseToggle />
-              </div>
-
-              <HashField label="Domain Hash:" value={hashes.domainHash} note="Unique per Safe. EIP-712 domain separator." />
-              <HashField
-                label="Message Hash:"
-                value={hashes.messageHash}
-                note="Unique per transaction. Often shown on Ledger Nano S and similar smaller devices."
-              />
-              <HashField label="safeTxHash:" value={hashes.safeTxHash} note="Unique per transaction per Safe. Shown on some devices." />
-            </div>
-
-            {/* An owner that is itself a Safe signs a different transaction —
-                its own approveHash call — so its signers verify different
-                hashes. Optional and collapsed: most Safes have no nested owner.
-                The parent hash passed in is the one computed above. On the
-                queued page it is gated on matching the API. In proposer mode
-                there is no API hash yet, and the person compares the computed
-                one with Safe's Hashes tab. */}
-            <NestedSafeHashes
-              network={network}
-              chainId={chainId}
-              parentSafeAddress={address as string}
-              computedParentSafeTxHash={hashCheck.kind === 'proposal' || hashesMatch ? hashes.safeTxHash : null}
-              uppercase={hashUppercase}
-            />
-
-            {hashCheck.kind === 'queued' && !hashesMatch && (
-              <div className="bg-red-50 border-2 border-red-400 rounded-lg p-4">
-                <p className="font-semibold text-red-900 mb-2">⚠️ HASH MISMATCH WARNING</p>
-                <p className="text-sm text-red-900">
-                  Our calculated Safe Transaction Hash does not match what the Safe API provided. This could indicate
-                  the API is compromised or returning incorrect data. DO NOT SIGN!
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
+        <HardwareWalletHashes
+          network={network}
+          chainId={chainId}
+          safeAddress={address as string}
+          version={analyzed.version}
+          hashes={hashes}
+          hashCheck={hashCheck}
+        />
       )}
     </>
   );

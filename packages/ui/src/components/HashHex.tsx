@@ -56,7 +56,7 @@ export function HashCaseToggle() {
 }
 
 /** Copies the exact full value. */
-function CopyHashButton({ value }: { value: string }) {
+function CopyHashButton({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <button
@@ -71,7 +71,7 @@ function CopyHashButton({ value }: { value: string }) {
         }
       }}
       className="ml-3 px-2 py-0.5 text-xs font-sans tracking-normal rounded border border-gray-500 text-gray-200 hover:bg-gray-700"
-      aria-label="Copy hash"
+      aria-label={label}
     >
       {copied ? 'Copied' : 'Copy'}
     </button>
@@ -82,6 +82,11 @@ interface HashHexProps {
   value: string;
   /** Uppercase the hex body (the 0x prefix stays lowercase), matching Ledger. Defaults to the page's case. */
   uppercase?: boolean;
+  /**
+   * Render the value in its own case and ignore the page's case. For an
+   * EIP-55 checksummed address, whose mixed case is part of the value.
+   */
+  keepCase?: boolean;
   className?: string;
 }
 
@@ -103,12 +108,12 @@ export function HashField({ label, value, note }: { label: string; value: string
 
 const GROUP = 4;
 
-export function HashHex({ value, uppercase: uppercaseProp, className = '' }: HashHexProps) {
+export function HashHex({ value, uppercase: uppercaseProp, keepCase = false, className = '' }: HashHexProps) {
   const page = useHashCase();
   const uppercase = uppercaseProp ?? page.uppercase;
   const hasPrefix = /^0x/i.test(value);
   const rawBody = hasPrefix ? value.slice(2) : value;
-  const body = uppercase ? rawBody.toUpperCase() : rawBody.toLowerCase();
+  const body = keepCase ? rawBody : uppercase ? rawBody.toUpperCase() : rawBody.toLowerCase();
 
   const groups: string[] = [];
   for (let i = 0; i < body.length; i += GROUP) {
@@ -134,7 +139,7 @@ export function HashHex({ value, uppercase: uppercaseProp, className = '' }: Has
         {renderGroups(0, splitAt)}
       </span>
       <span className="break-all">{renderGroups(splitAt, groups.length)}</span>
-      <CopyHashButton value={value} />
+      <CopyHashButton value={value} label={keepCase ? 'Copy address' : 'Copy hash'} />
     </span>
   );
 }

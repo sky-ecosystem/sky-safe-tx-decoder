@@ -4,6 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { calculateSafeTxHash, verifySafeTxHash } from './calculator.js';
+import { domainIncludesChainId } from './domain.js';
 import type { SafeTransactionData } from '../types.js';
 
 describe('calculateSafeTxHash', () => {
@@ -299,5 +300,16 @@ describe('verifySafeTxHash', () => {
     const hash1 = '0x57f5c1a8390932d29f5aa6e321a2e689c483a728fa5bccfc4ac7becb91239801';
     const hash2 = '0x1234567890123456789012345678901234567890123456789012345678901234';
     expect(verifySafeTxHash(hash1, hash2)).toBe(false);
+  });
+});
+
+describe('domainIncludesChainId', () => {
+  it('excludes chainId up to Safe v1.2.0 and includes it from v1.3.0', () => {
+    expect(domainIncludesChainId('1.1.1')).toBe(false);
+    expect(domainIncludesChainId('1.2.0')).toBe(false);
+    expect(domainIncludesChainId('1.2.0+L2')).toBe(false);
+    expect(domainIncludesChainId('1.3.0')).toBe(true);
+    expect(domainIncludesChainId('1.3.0+L2')).toBe(true);
+    expect(domainIncludesChainId('1.4.1')).toBe(true);
   });
 });
