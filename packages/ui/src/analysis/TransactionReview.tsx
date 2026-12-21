@@ -148,9 +148,6 @@ function NestedCallList({ calls }: { calls: DecodedFunction[] }) {
  * parameters and the raw calldata are under Details. A call without a plain
  * title (for example a PAU Controller call) keeps its original layout.
  */
-/** A CoW Explorer order page, the only URL a CoW card renders as a link. */
-const COW_EXPLORER_URL = /^https:\/\/explorer\.cow\.fi\/(?:base\/|sepolia\/)?orders\/0x[0-9a-fA-F]{112}$/;
-
 /**
  * The address in a "Signed by" row, and in the Receiver row of a CoW order
  * when the receiver is not the owner. Without an address-book label, it says
@@ -224,10 +221,6 @@ function NestedCallCard({ call, label }: { call: DecodedFunction; label: string 
                     ) : (
                       <Address address={row.value} />
                     )
-                  ) : call.cowOrder && row.label === 'CoW Explorer' && COW_EXPLORER_URL.test(row.value) ? (
-                    <a href={row.value} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
-                      {row.value}
-                    </a>
                   ) : (
                     <AddressHighlighter text={row.value} />
                   )}

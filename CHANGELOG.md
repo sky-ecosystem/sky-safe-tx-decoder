@@ -9,7 +9,7 @@ All notable changes to this project are documented here.
 - **Decoding of CoW Protocol GPv2Settlement** `0x9008D19f58AAbD9eD0D60971565AA8510560ab41` on Ethereum mainnet, Base and Sepolia: `setPreSignature(bytes,bool)` and `invalidateOrder(bytes)`. Reference: `packages/core/src/decoders/COW.md`.
   - The orderUid is parsed strictly: the order digest, the owner and validTo. An orderUid of another length is not decoded, high risk.
   - The web UI and the CLI read the order from `https://api.cow.fi/{mainnet|base|sepolia}/api/v1/orders/{uid}`. The tool recomputes the EIP-712 order digest through the typed-data registry and compares it, the owner and validTo with the orderUid. Only a match shows the order: the amounts with exactly, at least or at most as the contract applies them, the receiver, partially fillable, and the app data and tokens in the details.
-  - Every card gives the CoW Explorer URL of the order, as a link in the web UI. The order digest is in the details.
+  - The full orderUid and the order digest are in the details.
   - A pre-signature whose order the CoW API does not return, or returns in a form that does not parse, is medium risk: the order terms are not in the transaction. A removal or a cancellation stays neutral. An API order that does not match the orderUid is high risk.
   - The ETH address reads as "ETH" only as the buy token with an erc20 buy token balance. Anywhere else, a row states that GPv2Settlement does not settle the order.
   - A receiver other than the owner without an address-book label shows "Not in your address book" in the web UI.

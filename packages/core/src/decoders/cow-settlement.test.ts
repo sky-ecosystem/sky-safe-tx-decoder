@@ -136,8 +136,9 @@ describe('setPreSignature with a verified order', () => {
       { label: 'Receiver', value: `${SYNTHETIC_SAFE} (the owner)` },
       { label: 'Valid until', value: '1 Jan 2030, 00:00 UTC' },
       { label: 'Owner', value: SYNTHETIC_SAFE },
-      { label: 'CoW Explorer', value: `https://explorer.cow.fi/orders/${built.uid}` },
     ])
+    // The full orderUid is a parameter, under Details.
+    expect(node.parameters[0]).toEqual({ name: 'orderUid', type: 'bytes', value: built.uid })
     // The digest is in the details, first, and not in the default view.
     expect(node.hashes).toBeUndefined()
     expect(node.detailRows![0]).toEqual({ label: 'Order digest', value: built.digest })
@@ -216,7 +217,6 @@ describe('setPreSignature with a verified order', () => {
     const built = buildCowOrder({ owner: SYNTHETIC_SAFE, buyToken: COW_NATIVE_ETH, buyAmount: 2n * 10n ** 18n }, 8453)
     const { node, calls } = await decodeAndResolve(built.presign(), { [built.uid]: built.api }, { network: 'base' })
     expect(calls[0]).toBe(`https://api.cow.fi/base/api/v1/orders/${built.uid}`)
-    expect(row(node, 'CoW Explorer')).toBe(`https://explorer.cow.fi/base/orders/${built.uid}`)
     expect(node.warnings ?? []).toEqual([])
     expect(row(node, 'Buys at least')).toBe('2 ETH')
   })
@@ -280,7 +280,6 @@ describe('when the order cannot be verified', () => {
     expect(node.rows).toEqual([
       { label: 'Valid until', value: '1 Jan 2030, 00:00 UTC' },
       { label: 'Owner', value: SYNTHETIC_SAFE },
-      { label: 'CoW Explorer', value: `https://explorer.cow.fi/orders/${built.uid}` },
     ])
     expect(node.warnings).toEqual(['⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after the order terms show here and you have reviewed them.'])
     expect(node.riskLevel).toBe('medium')
@@ -334,7 +333,6 @@ describe('when the order cannot be verified', () => {
     // No field from the API order is shown.
     expect(row(node, 'Buys at least')).toBeUndefined()
     expect(row(node, 'Receiver')).toBeUndefined()
-    expect(row(node, 'CoW Explorer')).toBe(`https://explorer.cow.fi/orders/${built.uid}`)
   })
 
   it('raises a high warning when the API owner or validTo differs from the uid', async () => {

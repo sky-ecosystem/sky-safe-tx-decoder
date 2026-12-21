@@ -52,12 +52,12 @@ export const GPV2_SETTLEMENT_ADDRESS: Address = '0x9008D19f58AAbD9eD0D60971565AA
 
 /**
  * The networks this tool decodes GPv2Settlement on, by this tool's network
- * name: the CoW API base URL and the CoW Explorer base URL for each.
+ * name: the CoW API base URL for each.
  */
-export const COW_NETWORKS: Readonly<Record<string, { api: string; explorer: string }>> = {
-  ethereum: { api: 'https://api.cow.fi/mainnet', explorer: 'https://explorer.cow.fi' },
-  base: { api: 'https://api.cow.fi/base', explorer: 'https://explorer.cow.fi/base' },
-  sepolia: { api: 'https://api.cow.fi/sepolia', explorer: 'https://explorer.cow.fi/sepolia' },
+export const COW_NETWORKS: Readonly<Record<string, { api: string }>> = {
+  ethereum: { api: 'https://api.cow.fi/mainnet' },
+  base: { api: 'https://api.cow.fi/base' },
+  sepolia: { api: 'https://api.cow.fi/sepolia' },
 }
 
 /** The address CoW Protocol uses for the chain's native ETH as a buy token. */
@@ -102,11 +102,6 @@ export function parseOrderUid(uid: Hex): OrderUidParts | null {
     owner: getAddress(slice(uid, 32, 52)),
     validTo: hexToNumber(slice(uid, 52, 56)),
   }
-}
-
-/** The CoW Explorer page of an order, with the uid in full. */
-export function cowExplorerUrl(network: string, uid: Hex): string {
-  return `${COW_NETWORKS[network]!.explorer}/orders/${uid}`
 }
 
 /** The CoW API URL of an order, with the uid in full. */
@@ -222,8 +217,6 @@ export function decodeCowSettlementNode(call: TreeCallInput, ctx: TreeContext): 
   // states that the call reverts.
   const reverts = !!ctx.executor && !ownerIsSender
   rows.push(...senderRows(ctx))
-  // A signer opens the order in CoW Explorer. The digest stays in the details.
-  rows.push({ label: 'CoW Explorer', value: cowExplorerUrl(ctx.network, uid) })
 
   node.title = baseTitle(action, actor, reverts)
   node.rows = rows

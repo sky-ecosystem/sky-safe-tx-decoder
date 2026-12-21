@@ -106,7 +106,7 @@ The order's tokens, amounts and receiver are not in the transaction. `resolveCow
 
 | Result | What the card shows | Rating |
 | --- | --- | --- |
-| All three match | The order: amounts, receiver, partially fillable, and the CoW Explorer URL. Details: the order digest, kind, tokens, app data, balances, fee 0. | none |
+| All three match | The order: amounts, receiver and partially fillable. Details: the order digest, kind, tokens, app data, balances, fee 0. | none |
 | Request failed, 404, non-2xx, network or CSP block, or not a valid order, on `setPreSignature(uid, true)` | "⚠️ The order terms are not in this transaction, and the CoW API did not return a matching order. Sign only after the order terms show here and you have reviewed them." The reason is in the details. | medium |
 | The same, on `setPreSignature(uid, false)` or `invalidateOrder` | Order details row: "The order terms are not in this transaction. The CoW API did not return them." The reason is in the details. | none |
 | A field does not match | "⚠️ The CoW API returned an order that does not match this orderUid. The order terms are not shown." The card does not show any field from the API order. The reason is in the details. | high |
@@ -114,9 +114,6 @@ The order's tokens, amounts and receiver are not in the transaction. `resolveCow
 - A pre-signature enables an order. Without verified terms, the signer has not seen what the order does. CoW Explorer reads the same CoW API, so it is not an independent check. The medium warning keeps the all-clear from printing.
 - Removing a pre-signature and cancelling an order only reduce what an order can do, so they stay neutral.
 - A call that reverts because the sender is not the owner does not get the medium warning.
-- The CoW Explorer row stays on every card as a link to the order. It is not a substitute for the verified terms.
-
-CoW Explorer URLs: `https://explorer.cow.fi/orders/{uid}`, `https://explorer.cow.fi/base/orders/{uid}`, `https://explorer.cow.fi/sepolia/orders/{uid}`.
 
 ## What each card shows
 
@@ -148,7 +145,7 @@ Amount wording, from the trade limits above:
 - Owner: the full address from the uid.
 - When the sender is not the owner: the title states that the call reverts. Source: `mixins/GPv2Signing.sol` line 82 and `GPv2Settlement.sol` line 253. It does not carry a rating.
 - `invalidateOrder` is permanent. `GPv2Settlement.sol` line 255 sets `filledAmount[orderUid]` to the maximum uint256. Only `freeFilledAmountStorage` sets it back to 0 (lines 264 to 269 and 478 to 491), and only for an order whose `validTo` has passed. `settle` rejects such an order (line 353). Line numbers are for the Ethereum mainnet source. The Base source has the same logic.
-- CoW Explorer: the full URL of the order, on every card with a 56-byte uid. The web UI shows it as a link.
+- orderUid: the full uid, in the details as the `orderUid` parameter. The CLI prints it with `--details`.
 - Order digest: bytes 0 to 31 of the uid, in the details. The CLI prints it with `--details`.
 - The verified sell token, buy token and receiver are address parameters, so the address book check sees them.
 
