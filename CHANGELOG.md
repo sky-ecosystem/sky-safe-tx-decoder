@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## [0.7.3] — 2026-12-22
+
+The home page lists every decoder the app registers. This release changes the web UI only. The npm packages stay at 0.7.2.
+
+### Changed
+
+- **The home page lists every registered decoder in plain words.** It adds CoW Protocol GPv2Settlement and MCD Jug. Each summary states what the transaction does in one or two sentences.
+
 ## [0.7.2] — 2026-12-21
 
 SPBEAM, the stUSDS rate setter and the PAS Configurator decode in plain language. A PAS controller action to a PAU Controller decodes its inner call. Malformed calldata withholds the decoding, and a safeTxHash that differs from the Safe API leads the review.
