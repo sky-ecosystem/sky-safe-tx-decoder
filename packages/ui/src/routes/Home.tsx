@@ -34,68 +34,63 @@ interface ProtocolDecoder {
 
 const PROTOCOL_DECODERS: ProtocolDecoder[] = [
   {
-    name: 'Sky Protocol — LockstakeEngine',
+    name: 'Sky Protocol: LockstakeEngine',
     address: '0xCe01C90dE7FD1bcFa39e237FE6D8D9F569e8A6a3',
-    summary: 'Staking, borrowing, delegation and rewards operations on Ethereum mainnet.',
+    summary: 'Staking, borrowing, delegation and rewards on the Sky staking engine.',
     signatureCount: 13,
     functions: [
       { group: 'Urn management', names: 'open, hope, nope' },
-      { group: 'Deposit / withdraw', names: 'lock, free, freeNoFee' },
-      { group: 'Delegation / farming', names: 'selectVoteDelegate, selectFarm' },
-      { group: 'Borrow / repay', names: 'draw, wipe, wipeAll' },
+      { group: 'Deposit and withdraw', names: 'lock, free, freeNoFee' },
+      { group: 'Delegation and farming', names: 'selectVoteDelegate, selectFarm' },
+      { group: 'Borrow and repay', names: 'draw, wipe, wipeAll' },
       { group: 'Rewards', names: 'getReward' },
-      { group: 'Batch operations', names: 'multicall (with recursive nested decoding)' },
+      { group: 'Batch', names: 'multicall, with each call decoded' },
     ],
     docsUrl: 'https://developers.sky.money/protocol/rewards/staking-engine/#deployments',
   },
   {
-    name: 'Sky Protocol — SPBEAM',
+    name: 'Sky Protocol: SPBEAM',
     address: '0x36B072ed8AFE665E3Aa6DaBa79Decbec63752b22',
-    summary:
-      'Sky Protocol Bounded External Access Module. Sets stability fees and the savings rate within governance-configured bounds. Rate values show basis points and percentage; ilk identifiers show their ASCII label alongside the full bytes32.',
+    summary: 'Sets Sky stability fees and the savings rate within governance bounds. Rates show in percent and basis points.',
     signatureCount: 7,
     functions: [
-      { group: 'Rate updates', names: 'set (bulk, one entry per ilk)' },
-      { group: 'Configuration', names: 'file (global and per-ilk overloads)' },
-      { group: 'Authorisation (wards)', names: 'rely, deny' },
-      { group: 'Facilitator allowlist (buds)', names: 'kiss, diss' },
+      { group: 'Rate updates', names: 'set' },
+      { group: 'Configuration', names: 'file (module-wide and per-rate)' },
+      { group: 'Admin rights', names: 'rely, deny' },
+      { group: 'Rate setters', names: 'kiss, diss' },
     ],
   },
   {
-    name: 'Sky Protocol — StUsdsRateSetter',
+    name: 'Sky Protocol: StUsdsRateSetter',
     address: '0x30784615252B13E1DbE2bDf598627eaC297Bf4C5',
-    summary:
-      'Sets the stUSDS savings rate, ilk duty, debt ceiling and supply cap within governance-configured bounds.',
+    summary: 'Sets the stUSDS savings rate, stability fee, debt ceiling and supply cap within governance bounds.',
     signatureCount: 7,
     functions: [
-      { group: 'Rate / ceiling updates', names: 'set (strBps, dutyBps, line, cap)' },
-      { group: 'Configuration', names: 'file (global and per-id overloads)' },
-      { group: 'Authorisation (wards)', names: 'rely, deny' },
-      { group: 'Facilitator allowlist (buds)', names: 'kiss, diss' },
+      { group: 'Rate and ceiling updates', names: 'set' },
+      { group: 'Configuration', names: 'file (module-wide and per-rate)' },
+      { group: 'Admin rights', names: 'rely, deny' },
+      { group: 'Rate setters', names: 'kiss, diss' },
     ],
   },
   {
-    name: 'Sky Protocol — PAS Configurator',
+    name: 'Sky Protocol: PAS Configurator',
     address: '0xb7E61Df6CAb0A51E9A5dab1A7DD3f942dDe5b929',
     summary:
-      'Parallelized Allocation System — the cBEAM entry point for moving a PAU rate limit without a spell. PAS rate-limit keys are keccak hashes, not ASCII, so a raw decoding shows 32 opaque bytes; this decoder resolves the key by recomputing its preimage, scales the amount by that key’s own denomination, and renders the per-second refill rate per day. type(uint256).max is labelled UNLIMITED instead of printed as 78 digits.',
+      'Sets PAU rate limits and runs staged controller actions. A rate limit shows its name and amount. A staged action to a PAU Controller shows its inner call.',
     signatureCount: 2,
     functions: [
-      { group: 'Rate limits', names: 'setRateLimit (key resolved by keccak preimage)' },
-      {
-        group: 'Staged actions',
-        names: 'callControllerAction (shows keccak256(data), the key BeamState authorises on)',
-      },
+      { group: 'Rate limits', names: 'setRateLimit' },
+      { group: 'Staged actions', names: 'callControllerAction' },
     ],
   },
   {
-    name: 'Sky Protocol — PAU AdministeredAgent',
+    name: 'Sky Protocol: PAU AdministeredAgent',
     address: '0xdBD17832df0e57b1732cE1C84c652E820e549BAa',
     summary:
-      'Parallelized Allocation Unit — the allocator entry point for Grove and the second active PAU. A PAU Controller is a diamond: the selector a Safe signs is replaced in transit and appears in no published ABI, so the Safe Decoder Service and Sourcify render every allocator call as undecodable. This decoder resolves each call through a per-Controller dispatch table, verified against the chain before anything is shown, and renders the executing facet function, both selectors, the facet, the integration id, and the arguments. Registered for the Grove agent above and for 0x1837505D104F7a6D8b7e19452610B0A3D652EF12.',
+      'Allocator calls to the Grove PAU Controller and the second PAU Controller. Function names come from a frozen dispatch table, which the page checks against the chain. Also decodes the agent 0x1837505D104F7a6D8b7e19452610B0A3D652EF12.',
     signatureCount: 29,
     functions: [
-      { group: 'Batch', names: 'batchCall, call (one card per forwarded Controller call)' },
+      { group: 'Batch', names: 'batchCall, call' },
       { group: 'USDSFacet (both Controllers)', names: 'mint, burn, setVault' },
       { group: 'PSMFacet (both Controllers)', names: 'swapUSDCToUSDS, swapUSDSToUSDC' },
       { group: 'BasinFacet (Grove)', names: 'deposit, withdraw' },
@@ -112,15 +107,38 @@ const PROTOCOL_DECODERS: ProtocolDecoder[] = [
       { group: 'TransferAssetFacet (second Controller)', names: 'transfer' },
       { group: 'CCTPFacet (second Controller)', names: 'transfer, setDomainParameters' },
       { group: 'NFATPrimeFacet (second Controller)', names: 'subscribe, withdraw, collect' },
-      { group: 'Views', names: 'every wired view and pure function also decodes' },
+      { group: 'Views', names: 'every wired view and pure function' },
     ],
     docsUrl: 'https://github.com/sky-ecosystem/diamond-pau',
+  },
+  {
+    name: 'Sky Protocol: UsdsPsmWrapper',
+    address: '0xA188EEC8F81263234dA3622A406892F3D630f98c',
+    summary: 'Sells USDC for USDS, or buys USDC with USDS, at the Sky Peg Stability Module.',
+    signatureCount: 2,
+    functions: [{ group: 'PSM', names: 'sellGem, buyGem' }],
+  },
+  {
+    name: 'Sky Protocol: MCD Jug',
+    address: '0x19c0976f590D67707E62397C87829d896Dc0f1F1',
+    summary: 'Updates the accrued stability fee of a collateral type.',
+    signatureCount: 1,
+    functions: [{ group: 'Stability fee', names: 'drip' }],
+  },
+  {
+    name: 'CoW Protocol GPv2Settlement',
+    address: '0x9008D19f58AAbD9eD0D60971565AA8510560ab41',
+    summary:
+      'Pre-signs or cancels a CoW Swap order on Ethereum, Base and Sepolia. The order details show when they match the order in the transaction.',
+    signatureCount: 2,
+    functions: [{ group: 'Orders', names: 'setPreSignature, invalidateOrder' }],
+    docsUrl: 'https://docs.cow.fi',
   },
   {
     name: 'Morpho Bundler3 and GeneralAdapter1',
     address: '0x6566194141eefa99Af43Bb5Aa71460Ca2Dc90245',
     summary:
-      'Decodes a Bundler3 call and every step in it. A GeneralAdapter1 flash loan shows the steps that execute before the flash loan is repaid. An embedded Safe transaction shows its calls. The page shows its safeTxHash, to compare with the recorded Safe transaction at the nonce it executes at. GeneralAdapter1: 0x4A6c312ec70E8747a587EE860a0353cd42Be0aE0.',
+      'A Bundler3 call and every step in it, including the steps inside a GeneralAdapter1 flash loan. GeneralAdapter1: 0x4A6c312ec70E8747a587EE860a0353cd42Be0aE0.',
     signatureCount: 6,
     functions: [
       { group: 'Bundler3', names: 'multicall, reenter' },
@@ -132,17 +150,9 @@ const PROTOCOL_DECODERS: ProtocolDecoder[] = [
   {
     name: '1inch AggregationRouterV6 limit orders',
     address: '0x111111125421cA6dc452d289314280a0f8842A65',
-    summary:
-      'Decodes a limit-order fill: the most the sender gives or receives and the rate it accepts, the signer, the expiry, the allowed taker and any order flag that is set. The tool recovers the signer from the order signature. The renderer shows the address-book result of the signer.',
+    summary: 'Limit-order fills: what the sender gives and receives, the order signer, the expiry and the allowed taker.',
     signatureCount: 2,
     functions: [{ group: 'Fills', names: 'fillOrder, fillContractOrder' }],
-  },
-  {
-    name: 'Sky Protocol: UsdsPsmWrapper',
-    address: '0xA188EEC8F81263234dA3622A406892F3D630f98c',
-    summary: 'Decodes a sale of USDC for USDS, or a purchase of USDC with USDS, at the Sky Peg Stability Module.',
-    signatureCount: 2,
-    functions: [{ group: 'PSM', names: 'sellGem, buyGem' }],
   },
 ];
 
